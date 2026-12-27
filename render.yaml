@@ -1,0 +1,132 @@
+# Render Blueprint — Krikbuzz Live
+# Deploys PostgreSQL, Redis, API (+ /ws), separate single-replica Simulator worker, and Web frontend.
+# Set secret values (GEMINI_API_KEY, ADMIN_PASSWORD, CORS_ORIGIN, VITE_API_BASE_URL, VITE_WS_BASE_URL)
+# inside the Render dashboard. NEVER commit real secrets.
+
+databases:
+  - name: krikbuzz-postgres
+    plan: free
+    databaseName: krikbuzz_live
+    user: krikbuzz
+
+services:
+  - type: keyvalue
+    name: krikbuzz-redis
+    plan: free
+    ipAllowList: []
+
+  - type: web
+    name: krikbuzz-api
+    runtime: docker
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: ./backend
+    plan: free
+    healthCheckPath: /api/health
+    preDeployCommand: "./node_modules/.bin/prisma migrate deploy && ./node_modules/.bin/tsx prisma/seed.ts"
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: REQUIRE_PRODUCTION_SECRETS
+        value: "true"
+      - key: PORT
+        value: 4000
+      - key: DATABASE_URL
+        fromDatabase:
+          name: krikbuzz-postgres
+          property: connectionString
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: krikbuzz-redis
+          property: connectionString
+      - key: JWT_SECRET
+        generateValue: true
+      - key: JWT_EXPIRES_IN
+        value: 7d
+      - key: CORS_ORIGIN
+        sync: false
+      - key: DEMO_MATCH_ID
+        value: demo
+      - key: SIMULATOR_INTERVAL_MS
+        value: 3000
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-3.5-flash-lite
+      - key: GEMINI_ENABLED
+        value: "true"
+      - key: GEMINI_TIMEOUT_MS
+        value: 30000
+      - key: GEMINI_MAX_OUTPUT_TOKENS
+        value: 2048
+      - key: GEMINI_SEARCH_GROUNDING_ENABLED
+        value: "true"
+      - key: GEMINI_RPM_BUDGET
+        value: 12
+      - key: GEMINI_BACKGROUND_RPM_RESERVE
+        value: 4
+      - key: GEMINI_MAX_CONCURRENCY
+        value: 3
+      - key: GEMINI_ALLOW_IN_MEMORY_BUDGET_FALLBACK
+        value: "false"
+      - key: CRICKET_DATA_PROVIDER
+        value: cricketdata
+      - key: CRICKETDATA_API_KEY
+        sync: false
+      - key: CRICKET_DATA_BASE_URL
+        value: https://api.cricapi.com/v1
+      - key: CRICKETDATA_DAILY_HARD_LIMIT
+        value: 80
+      - key: ADMIN_NAME
+        value: Match Admin
+      - key: ADMIN_EMAIL
+        value: admin@krikbuzz.live
+      - key: ADMIN_PASSWORD
+        sync: false
+
+  - type: worker
+    name: krikbuzz-simulator
+    runtime: docker
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: ./backend
+    dockerCommand: "node dist/simulator.js"
+    plan: starter
+    numInstances: 1
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        fromDatabase:
+          name: krikbuzz-postgres
+          property: connectionString
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: krikbuzz-redis
+          property: connectionString
+      - key: DEMO_MATCH_ID
+        value: demo
+      - key: SIMULATOR_INTERVAL_MS
+        value: 3000
+      - key: SIMULATOR_ENABLED
+        value: "true"
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-3.5-flash-lite
+
+  - type: web
+    name: krikbuzz-web
+    runtime: static
+    rootDir: frontend
+    buildCommand: npm install && npm run build
+    staticPublishPath: dist
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html
+    envVars:
+      - key: VITE_API_BASE_URL
+        sync: false
+      - key: VITE_WS_BASE_URL
+        sync: false

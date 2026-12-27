@@ -1,0 +1,43 @@
+/** @type {import('tailwindcss').Config} */
+export default {
+  content: ['./index.html', './src/**/*.{ts,tsx}'],
+  theme: {
+    extend: {
+      colors: {
+        canvas: 'rgb(var(--kb-canvas) / <alpha-value>)',
+        surface: 'rgb(var(--kb-surface) / <alpha-value>)',
+        elevated: 'rgb(var(--kb-elevated) / <alpha-value>)',
+        rail: 'rgb(var(--kb-rail) / <alpha-value>)',
+        ink: 'rgb(var(--kb-ink) / <alpha-value>)',
+        muted: 'rgb(var(--kb-muted) / <alpha-value>)',
+        dim: 'rgb(var(--kb-dim) / <alpha-value>)',
+        accent: 'rgb(var(--kb-accent) / <alpha-value>)',
+        'accent-ink': 'rgb(var(--kb-accent-ink) / <alpha-value>)',
+        'accent-soft': 'rgb(var(--kb-accent-soft) / <alpha-value>)',
+        'accent-hover': 'rgb(var(--kb-accent-hover) / <alpha-value>)',
+        scoreboard: 'rgb(var(--kb-scoreboard) / <alpha-value>)',
+        'scoreboard-ink': 'rgb(var(--kb-scoreboard-ink) / <alpha-value>)',
+        'scoreboard-muted': 'rgb(var(--kb-scoreboard-muted) / <alpha-value>)',
+        'scoreboard-divider': 'rgb(var(--kb-scoreboard-divider) / <alpha-value>)',
+        divider: 'rgb(var(--kb-divider) / <alpha-value>)',
+        'divider-strong': 'rgb(var(--kb-divider-strong) / <alpha-value>)',
+        wicket: 'rgb(var(--kb-wicket) / <alpha-value>)',
+        'wicket-soft': 'rgb(var(--kb-wicket-soft) / <alpha-value>)',
+        danger: 'rgb(var(--kb-wicket) / <alpha-value>)',
+        'danger-soft': 'rgb(var(--kb-wicket-soft) / <alpha-value>)',
+        success: 'rgb(var(--kb-success) / <alpha-value>)',
+        'success-soft': 'rgb(var(--kb-success-soft) / <alpha-value>)',
+        warning: 'rgb(var(--kb-warning) / <alpha-value>)',
+        'warning-soft': 'rgb(var(--kb-warning-soft) / <alpha-value>)',
+        brand: 'rgb(var(--kb-brand) / <alpha-value>)',
+        'brand-ink': 'rgb(var(--kb-brand-ink) / <alpha-value>)',
+      },
+      fontFamily: {
+        sans: ['Inter', 'system-ui', '-apple-system', 'BlinkMacSystemFont', 'Segoe UI', 'sans-serif'],
+        display: ['"Barlow Condensed"', 'Inter', 'system-ui', 'sans-serif'],
+        mono: ['"IBM Plex Mono"', 'ui-monospace', 'SFMono-Regular', 'Menlo', 'monospace'],
+      },
+    },
+  },
+  plugins: [],
+};

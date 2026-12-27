@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en" data-theme="navy">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#101D38" />
+    <meta name="description" content="Krikbuzz Live — Live cricket match centre with ball-by-ball commentary, over predictions, fan chat, and grounded match analytics." />
+    <title>Krikbuzz Live — Live Cricket Match Centre</title>
+    <script>
+      (function () {
+        var theme = 'navy';
+        try {
+          var raw = localStorage.getItem('krikbuzz-theme');
+          if (raw) {
+            var parsed = JSON.parse(raw);
+            var candidate = parsed && parsed.state ? parsed.state.theme : null;
+            if (candidate === 'light' || candidate === 'navy') {
+              theme = candidate;
+            }
+          }
+        } catch (e) {
+          theme = 'navy';
+        }
+        var root = document.documentElement;
+        root.setAttribute('data-theme', theme);
+        root.style.colorScheme = theme === 'navy' ? 'dark' : 'light';
+        var meta = document.querySelector('meta[name="theme-color"]');
+        if (meta) meta.setAttribute('content', theme === 'navy' ? '#101D38' : '#F5F7FB');
+      })();
+    </script>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700;800&family=IBM+Plex+Mono:wght@400;500;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  </head>
+  <body class="bg-canvas text-ink antialiased selection:bg-accent/30 selection:text-ink">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

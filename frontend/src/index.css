@@ -1,0 +1,171 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ============================================================
+ * Krikbuzz Live — Midnight Navy & Clean White Design Tokens
+ * Exactly two themes: [data-theme="navy"] (default) and [data-theme="light"]
+ * Stored as RGB channel triplets so Tailwind /opacity modifiers always work.
+ * ============================================================ */
+:root,
+html[data-theme='navy'] {
+  --kb-canvas: 16 29 56;             /* #101D38 */
+  --kb-surface: 25 41 69;            /* #192945 */
+  --kb-elevated: 34 53 82;           /* #223552 */
+  --kb-rail: 13 24 47;               /* #0D182F */
+  --kb-ink: 247 249 255;             /* #F7F9FF */
+  --kb-muted: 185 200 223;           /* #B9C8DF */
+  --kb-dim: 141 161 191;             /* #8DA1BF */
+  --kb-accent: 101 169 255;          /* #65A9FF */
+  --kb-accent-hover: 129 186 255;    /* #81BAFF */
+  --kb-accent-ink: 11 22 44;         /* #0B162C (high contrast on #65A9FF) */
+  --kb-accent-soft: 27 52 90;        /* #1B345A */
+  --kb-scoreboard: 11 21 42;         /* #0B152A */
+  --kb-scoreboard-ink: 247 249 255;  /* #F7F9FF */
+  --kb-scoreboard-muted: 185 200 223;/* #B9C8DF */
+  --kb-scoreboard-divider: 38 59 92; /* #263B5C */
+  --kb-divider: 48 65 95;            /* #30415F */
+  --kb-divider-strong: 66 87 122;    /* #42577A */
+  --kb-wicket: 240 120 120;          /* #F07878 */
+  --kb-wicket-soft: 58 32 41;        /* #3A2029 */
+  --kb-success: 92 204 156;          /* #5CCC9C */
+  --kb-success-soft: 21 53 47;       /* #15352F */
+  --kb-warning: 240 195 109;         /* #F0C36D */
+  --kb-warning-soft: 53 44 27;       /* #352C1B */
+  --kb-brand: 101 169 255;           /* #65A9FF */
+  --kb-brand-ink: 11 22 44;          /* #0B162C */
+  color-scheme: dark;
+}
+
+html[data-theme='light'] {
+  --kb-canvas: 245 247 251;          /* #F5F7FB */
+  --kb-surface: 255 255 255;         /* #FFFFFF */
+  --kb-elevated: 237 242 248;        /* #EDF2F8 */
+  --kb-rail: 235 240 247;            /* #EBF0F7 */
+  --kb-ink: 23 43 77;                /* #172B4D */
+  --kb-muted: 83 100 124;            /* #53647C */
+  --kb-dim: 104 120 144;             /* #687890 */
+  --kb-accent: 39 104 199;           /* #2768C7 */
+  --kb-accent-hover: 29 86 171;      /* #1D56AB */
+  --kb-accent-ink: 255 255 255;      /* #FFFFFF */
+  --kb-accent-soft: 231 240 252;     /* #E7F0FC */
+  --kb-scoreboard: 255 255 255;      /* #FFFFFF */
+  --kb-scoreboard-ink: 23 43 77;     /* #172B4D */
+  --kb-scoreboard-muted: 83 100 124; /* #53647C */
+  --kb-scoreboard-divider: 220 227 237; /* #DCE3ED */
+  --kb-divider: 220 227 237;         /* #DCE3ED */
+  --kb-divider-strong: 194 206 222;  /* #C2CEDE */
+  --kb-wicket: 201 67 67;            /* #C94343 */
+  --kb-wicket-soft: 252 234 234;     /* #FCEAEA */
+  --kb-success: 25 135 84;           /* #198754 */
+  --kb-success-soft: 226 245 236;    /* #E2F5EC */
+  --kb-warning: 161 98 7;            /* #A16207 */
+  --kb-warning-soft: 254 243 199;    /* #FEF3C7 */
+  --kb-brand: 23 43 77;              /* #172B4D */
+  --kb-brand-ink: 255 255 255;       /* #FFFFFF */
+  color-scheme: light;
+}
+
+@layer base {
+  html {
+    background-color: rgb(var(--kb-canvas));
+    color: rgb(var(--kb-ink));
+    font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    scroll-behavior: smooth;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  body {
+    overflow-x: hidden;
+    background-color: rgb(var(--kb-canvas));
+    color: rgb(var(--kb-ink));
+    transition: background-color 180ms ease, color 180ms ease;
+  }
+
+  *:focus-visible {
+    outline: 2px solid rgb(var(--kb-accent));
+    outline-offset: 2px;
+  }
+
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  ::-webkit-scrollbar-track {
+    background: rgb(var(--kb-canvas));
+  }
+  ::-webkit-scrollbar-thumb {
+    background: rgb(var(--kb-divider-strong));
+    border-radius: 3px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: rgb(var(--kb-accent));
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+@keyframes live-pulse {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.4;
+    transform: scale(0.86);
+  }
+}
+
+@keyframes ball-enter {
+  0% {
+    opacity: 0.2;
+    transform: translateY(-3px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes score-flash {
+  0% {
+    color: rgb(var(--kb-accent));
+  }
+  100% {
+    color: rgb(var(--kb-scoreboard-ink));
+  }
+}
+
+.animate-live-pulse {
+  animation: live-pulse 2s ease-in-out infinite;
+}
+
+.animate-ball-arrive {
+  animation: ball-enter 220ms ease-out;
+}
+
+.animate-score-bump {
+  animation: score-flash 650ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-live-pulse,
+  .animate-ball-arrive,
+  .animate-score-bump {
+    animation: none !important;
+  }
+  html {
+    scroll-behavior: auto;
+  }
+}

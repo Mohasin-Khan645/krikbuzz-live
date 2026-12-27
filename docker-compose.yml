@@ -1,0 +1,110 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-krikbuzz}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-krikbuzz_dev}
+      POSTGRES_DB: ${POSTGRES_DB:-krikbuzz_live}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-krikbuzz} -d ${POSTGRES_DB:-krikbuzz_live}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    env_file:
+      - path: ./backend/.env
+        required: false
+    environment:
+      NODE_ENV: production
+      PORT: 4000
+      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:8080,http://localhost:5173}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-krikbuzz}:${POSTGRES_PASSWORD:-krikbuzz_dev}@postgres:5432/${POSTGRES_DB:-krikbuzz_live}?schema=public
+      REDIS_URL: redis://redis:6379
+      JWT_SECRET: ${JWT_SECRET:-change-this-strong-production-secret-2026}
+      JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-7d}
+      CRICKET_DATA_PROVIDER: ${CRICKET_DATA_PROVIDER:-cricketdata}
+      CRICKET_DATA_BASE_URL: ${CRICKET_DATA_BASE_URL:-https://api.cricapi.com/v1}
+      CRICKETDATA_DAILY_HARD_LIMIT: ${CRICKETDATA_DAILY_HARD_LIMIT:-80}
+      CRICKET_SYNC_INTERVAL_MS: ${CRICKET_SYNC_INTERVAL_MS:-3600000}
+      DEMO_MATCH_ID: ${DEMO_MATCH_ID:-demo}
+      SIMULATOR_INTERVAL_MS: ${SIMULATOR_INTERVAL_MS:-3000}
+      ADMIN_NAME: ${ADMIN_NAME:-Match Admin}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@krikbuzz.live}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-ChangeMeAdmin!2026}
+    ports:
+      - "4000:4000"
+    command: >
+      sh -c "./node_modules/.bin/prisma db push --skip-generate && ./node_modules/.bin/tsx prisma/seed.ts && node dist/server.js"
+
+  simulator:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+    env_file:
+      - path: ./backend/.env
+        required: false
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://${POSTGRES_USER:-krikbuzz}:${POSTGRES_PASSWORD:-krikbuzz_dev}@postgres:5432/${POSTGRES_DB:-krikbuzz_live}?schema=public
+      REDIS_URL: redis://redis:6379
+      DEMO_MATCH_ID: ${DEMO_MATCH_ID:-demo}
+      SIMULATOR_INTERVAL_MS: ${SIMULATOR_INTERVAL_MS:-3000}
+      SIMULATOR_ENABLED: "true"
+    command: ["node", "dist/simulator.js"]
+    healthcheck:
+      disable: true
+
+  web:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        VITE_API_BASE_URL: ""
+        VITE_WS_BASE_URL: ""
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "8080:80"
+
+volumes:
+  postgres_data:
+  redis_data:
