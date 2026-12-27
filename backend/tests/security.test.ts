@@ -209,7 +209,7 @@ describe('Stage 1 — Authentication, JWT, RBAC, API & WebSocket Security', () =
     });
     expect((await request(app).get('/api/auth/me').set('Authorization', `Bearer ${expired}`)).status).toBe(401);
 
-    // Logout immediately revokes token jti in Redis (subsequent requests return 401)
+    // Logout immediately revokes token jti durably in PostgreSQL (+ Redis fast path)
     const loginAgain = await request(app).post('/api/auth/login').send({ email: fanEmail, password: fanPassword });
     expect(loginAgain.status).toBe(200);
     const revokeTok = loginAgain.body.token as string;
@@ -217,9 +217,8 @@ describe('Stage 1 — Authentication, JWT, RBAC, API & WebSocket Security', () =
     const outRes = await request(app).post('/api/auth/logout').set('Authorization', `Bearer ${revokeTok}`);
     expect(outRes.status).toBe(200);
     expect(outRes.body.loggedOut).toBe(true);
-    if (outRes.body.revocation === 'redis') {
-      expect((await request(app).get('/api/auth/me').set('Authorization', `Bearer ${revokeTok}`)).status).toBe(401);
-    }
+    expect(['postgres+redis', 'postgres', 'redis']).toContain(outRes.body.revocation);
+    expect((await request(app).get('/api/auth/me').set('Authorization', `Bearer ${revokeTok}`)).status).toBe(401);
 
     const noneHeader = Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString('base64url');
     const nonePayload = Buffer.from(JSON.stringify({ sub: adminId, email: adminEmail, role: 'admin' })).toString('base64url');

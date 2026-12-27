@@ -1,0 +1,113 @@
+# Render Free-Tier Blueprint ($0/month) — Krikbuzz Live
+# Zero paid services, zero paid workers, zero paid databases, zero paid Redis.
+# Uses:
+#   - Render Free Static Site (krikbuzz-web)
+#   - Render Free Web Service (krikbuzz-api, single instance, 512 MB RAM)
+#   - External Neon Free PostgreSQL (DATABASE_URL pooled + DIRECT_URL non-pooled for migrations)
+#   - External Upstash Redis Free (REDIS_URL with rediss:// TLS)
+#
+# Leave render.yaml untouched for paid Starter/production deployments.
+# Set all sync: false secret/environment values in the Render Dashboard. NEVER commit secrets.
+
+services:
+  - type: web
+    name: krikbuzz-api
+    runtime: docker
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: ./backend
+    plan: free
+    healthCheckPath: /api/health
+    # Render Free tier does not run preDeployCommand; execute idempotent migrations
+    # using DIRECT_URL (falling back to DATABASE_URL when not using a pooler) before boot.
+    dockerCommand: >
+      sh -c 'DATABASE_URL="${DIRECT_URL:-$DATABASE_URL}" ./node_modules/.bin/prisma migrate deploy && ./node_modules/.bin/tsx prisma/seed.ts && node dist/server.js'
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: REQUIRE_PRODUCTION_SECRETS
+        value: "true"
+      - key: NODE_OPTIONS
+        value: --max-old-space-size=384
+      - key: PORT
+        value: 4000
+      # Pooled Neon PostgreSQL connection string (e.g. ...-pooler...sslmode=require)
+      - key: DATABASE_URL
+        sync: false
+      # Direct non-pooled Neon PostgreSQL connection string for `prisma migrate deploy`
+      - key: DIRECT_URL
+        sync: false
+      # Upstash Redis Free TLS URL (rediss://default:<token>@<host>:6379)
+      - key: REDIS_URL
+        sync: false
+      - key: JWT_SECRET
+        generateValue: true
+      - key: JWT_EXPIRES_IN
+        value: 24h
+      - key: CORS_ORIGIN
+        sync: false
+      - key: DEMO_MATCH_ID
+        value: demo
+      # Continuous 3s demo simulator is disabled by default on free tier to avoid
+      # exhausting Neon 100 CU-hrs/mo and Upstash 500k cmds/mo. Use admin scoring
+      # or manual POST /api/matches/demo/simulate instead.
+      - key: SIMULATOR_ENABLED
+        value: "false"
+      - key: SIMULATOR_INTERVAL_MS
+        value: 3000
+      # Opt-in single-process CricketData.org discovery sync (max 48 hits/day at 1h interval).
+      - key: EMBED_SYNC_SCHEDULER
+        value: "true"
+      - key: CRICKET_SYNC_ENABLED
+        value: "true"
+      - key: CRICKET_SYNC_INTERVAL_MS
+        value: 3600000
+      - key: CRICKET_DATA_PROVIDER
+        value: cricketdata
+      - key: CRICKETDATA_API_KEY
+        sync: false
+      - key: CRICKET_DATA_BASE_URL
+        value: https://api.cricapi.com/v1
+      - key: CRICKETDATA_DAILY_HARD_LIMIT
+        value: 80
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-3.5-flash-lite
+      - key: GEMINI_ENABLED
+        value: "true"
+      - key: GEMINI_TIMEOUT_MS
+        value: 30000
+      - key: GEMINI_MAX_OUTPUT_TOKENS
+        value: 2048
+      - key: GEMINI_SEARCH_GROUNDING_ENABLED
+        value: "true"
+      - key: GEMINI_RPM_BUDGET
+        value: 12
+      - key: GEMINI_BACKGROUND_RPM_RESERVE
+        value: 4
+      - key: GEMINI_MAX_CONCURRENCY
+        value: 3
+      - key: GEMINI_ALLOW_IN_MEMORY_BUDGET_FALLBACK
+        value: "false"
+      - key: ADMIN_NAME
+        value: Match Admin
+      - key: ADMIN_EMAIL
+        value: admin@krikbuzz.live
+      - key: ADMIN_PASSWORD
+        sync: false
+
+  - type: web
+    name: krikbuzz-web
+    runtime: static
+    rootDir: frontend
+    buildCommand: npm ci && npm run build
+    staticPublishPath: dist
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html
+    envVars:
+      - key: VITE_API_BASE_URL
+        sync: false
+      - key: VITE_WS_BASE_URL
+        sync: false

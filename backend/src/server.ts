@@ -14,6 +14,7 @@ import { prisma } from './lib/prisma.js';
 import { eventBus } from './lib/pubsub.js';
 import { wsHub } from './services/wsHub.js';
 import { logGeminiStartupStatus } from './services/aiService.js';
+import { startProviderSyncScheduler, type SyncSchedulerHandle } from './services/syncScheduler.js';
 
 async function bootstrap() {
   if (env.NODE_ENV === 'production') {
@@ -56,11 +57,17 @@ async function bootstrap() {
       env: env.NODE_ENV,
       eventBusMode: eventBus.getMode(),
       aiConfigured: Boolean(env.GEMINI_API_KEY),
+      embedSyncScheduler: env.EMBED_SYNC_SCHEDULER,
     });
   });
 
+  const embeddedSync: SyncSchedulerHandle | null = env.EMBED_SYNC_SCHEDULER
+    ? startProviderSyncScheduler()
+    : null;
+
   const shutdown = async (signal: string) => {
     logger.info(`Received ${signal}, shutting down gracefully...`);
+    embeddedSync?.stop();
     await wsHub.close();
     server.close();
     await eventBus.close();

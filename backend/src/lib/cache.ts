@@ -11,6 +11,8 @@ if (env.REDIS_URL) {
       maxRetriesPerRequest: 2,
       lazyConnect: true,
       enableReadyCheck: true,
+      keepAlive: 30_000,
+      retryStrategy: (times) => Math.min(times * 500, 10_000),
     });
     redis.on('ready', () => {
       ready = true;

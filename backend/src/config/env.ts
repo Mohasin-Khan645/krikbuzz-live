@@ -61,6 +61,10 @@ const envSchema = z.object({
     .string()
     .optional()
     .transform((v) => v === 'true'),
+  EMBED_SYNC_SCHEDULER: z
+    .string()
+    .optional()
+    .transform((v) => v === 'true'),
   CRICKET_SYNC_INTERVAL_MS: z.coerce.number().int().min(10000).max(86400000).default(3600000),
   ADMIN_NAME: z.string().default('Match Admin'),
   ADMIN_EMAIL: z.string().email().default('admin@krikbuzz.live'),

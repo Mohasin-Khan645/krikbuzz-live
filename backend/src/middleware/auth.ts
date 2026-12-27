@@ -49,26 +49,75 @@ export function signAuthToken(user: AuthUser): string {
   );
 }
 
-export async function revokeToken(jti?: string, exp?: number): Promise<'redis' | 'client-only'> {
+export async function revokeToken(
+  jti?: string,
+  exp?: number
+): Promise<'postgres+redis' | 'postgres' | 'redis' | 'client-only'> {
   if (!jti) return 'client-only';
-  const redis = getRedisClient();
-  if (!redis || !isRedisReady()) return 'client-only';
   const nowSec = Math.floor(Date.now() / 1000);
-  const ttlSec = exp && exp > nowSec ? exp - nowSec : 7 * 86_400;
+  const ttlSec = Math.max(60, exp && exp > nowSec ? exp - nowSec : 7 * 86_400);
+  const expiresAt = new Date((nowSec + ttlSec) * 1000);
+
+  let pgSaved = false;
   try {
-    await redis.set(`${REVOKED_KEY_PREFIX}${jti}`, '1', 'EX', Math.max(60, ttlSec));
-    return 'redis';
+    await prisma.revokedToken.upsert({
+      where: { jti },
+      update: { expiresAt },
+      create: { jti, expiresAt },
+    });
+    pgSaved = true;
+    // Opportunistic expired-row cleanup to keep free-tier Postgres storage minimal.
+    prisma.revokedToken.deleteMany({ where: { expiresAt: { lt: new Date() } } }).catch(() => {});
   } catch {
-    return 'client-only';
+    pgSaved = false;
   }
+
+  let redisSaved = false;
+  const redis = getRedisClient();
+  if (redis && isRedisReady()) {
+    try {
+      await redis.set(`${REVOKED_KEY_PREFIX}${jti}`, '1', 'EX', ttlSec);
+      redisSaved = true;
+    } catch {
+      redisSaved = false;
+    }
+  }
+
+  if (pgSaved && redisSaved) return 'postgres+redis';
+  if (pgSaved) return 'postgres';
+  if (redisSaved) return 'redis';
+  return 'client-only';
 }
 
-async function isTokenRevoked(jti?: string): Promise<boolean> {
+export async function isTokenRevoked(jti?: string): Promise<boolean> {
   if (!jti) return false;
   const redis = getRedisClient();
-  if (!redis || !isRedisReady()) return false;
+  if (redis && isRedisReady()) {
+    try {
+      if ((await redis.exists(`${REVOKED_KEY_PREFIX}${jti}`)) === 1) {
+        return true;
+      }
+    } catch {
+      // Fall through to authoritative PostgreSQL check.
+    }
+  }
+
+  // Authoritative durable check (survives Redis restarts or outages).
   try {
-    return (await redis.exists(`${REVOKED_KEY_PREFIX}${jti}`)) === 1;
+    const row = await prisma.revokedToken.findUnique({
+      where: { jti },
+      select: { expiresAt: true },
+    });
+    if (!row) return false;
+    const remainingSec = Math.floor((row.expiresAt.getTime() - Date.now()) / 1000);
+    if (remainingSec <= 0) {
+      prisma.revokedToken.deleteMany({ where: { jti } }).catch(() => {});
+      return false;
+    }
+    if (redis && isRedisReady()) {
+      redis.set(`${REVOKED_KEY_PREFIX}${jti}`, '1', 'EX', remainingSec).catch(() => {});
+    }
+    return true;
   } catch {
     return false;
   }

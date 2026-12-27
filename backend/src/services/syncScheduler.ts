@@ -7,12 +7,25 @@ export interface SyncSchedulerHandle {
   stop: () => void;
 }
 
+let activeHandle: SyncSchedulerHandle | null = null;
+let startCount = 0;
+
+export function getSyncSchedulerStatus(): { active: boolean; startCount: number } {
+  return { active: activeHandle !== null, startCount };
+}
+
 /**
- * Starts the periodic, quota-guarded provider discovery sync inside the
- * single dedicated worker process (`simulator.ts`) so horizontally scaled
- * API instances never duplicate external API hits.
+ * Starts the periodic, quota-guarded provider discovery sync.
+ * Uses a module-level singleton guard so it can NEVER start duplicate timers
+ * inside the same process (whether running in `simulator.ts` or embedded in
+ * `server.ts` via `EMBED_SYNC_SCHEDULER=true`).
  */
 export function startProviderSyncScheduler(): SyncSchedulerHandle {
+  if (activeHandle) {
+    logger.warn('Provider sync scheduler already running; skipping duplicate start');
+    return activeHandle;
+  }
+
   if (!env.CRICKET_SYNC_ENABLED) {
     logger.info('Automatic CricketData sync scheduler disabled (CRICKET_SYNC_ENABLED=false)');
     return { stop: () => {} };
@@ -44,6 +57,7 @@ export function startProviderSyncScheduler(): SyncSchedulerHandle {
         ...(result.reason ? { reason: result.reason } : {}),
       });
     } catch (err) {
+      // Never crash the API/worker process on transient provider or Redis outages.
       logger.error('Scheduled CricketData discovery sync failed', {
         err: err instanceof Error ? err.message : String(err),
       });
@@ -57,15 +71,26 @@ export function startProviderSyncScheduler(): SyncSchedulerHandle {
     intervalMs,
   });
 
-  // Trigger an initial sync shortly after startup (without blocking simulator boot).
+  // Trigger an initial sync shortly after startup (without blocking API boot).
   const initialTimer = setTimeout(() => void runOnce(), 5_000);
   const intervalTimer = setInterval(() => void runOnce(), intervalMs);
 
-  return {
+  // Do not prevent graceful shutdown if timers are still queued.
+  initialTimer.unref?.();
+  intervalTimer.unref?.();
+
+  startCount += 1;
+  const handle: SyncSchedulerHandle = {
     stop: () => {
+      if (stopped) return;
       stopped = true;
       clearTimeout(initialTimer);
       clearInterval(intervalTimer);
+      if (activeHandle === handle) {
+        activeHandle = null;
+      }
     },
   };
+  activeHandle = handle;
+  return handle;
 }

@@ -72,6 +72,8 @@ class EventBus {
         const pub = new Redis(env.REDIS_URL, {
           maxRetriesPerRequest: 3,
           lazyConnect: true,
+          keepAlive: 30_000,
+          retryStrategy: (times) => Math.min(times * 500, 10_000),
         });
         await pub.connect();
         pub.on('error', (err) => logger.warn('Redis publisher error', { err: err.message }));
@@ -101,6 +103,8 @@ class EventBus {
         const sub = new Redis(env.REDIS_URL, {
           maxRetriesPerRequest: 3,
           lazyConnect: true,
+          keepAlive: 30_000,
+          retryStrategy: (times) => Math.min(times * 500, 10_000),
         });
         await sub.connect();
         sub.on('error', (err) => logger.warn('Redis subscriber error', { err: err.message }));
