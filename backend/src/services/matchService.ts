@@ -10,6 +10,7 @@ import {
   type BallRecord,
 } from './cricketEngine.js';
 import type { GroundedMatchFacts } from './aiService.js';
+import { utcDateRangeForLocalDate, type NormalizedMatchStatus } from './matchStatus.js';
 
 function resolveSourceType(m: { isDemo: boolean; providerName?: string | null }): 'CRICKETDATA' | 'ADMIN_MANAGED' | 'SIMULATED_DEMO' {
   if (m.isDemo || m.providerName === 'demo-simulator') return 'SIMULATED_DEMO';
@@ -26,12 +27,15 @@ export interface ActiveMatchState {
 }
 
 export interface MatchListFilters {
-  status?: 'live' | 'upcoming' | 'completed';
+  status?: NormalizedMatchStatus;
   category?: string;
   seriesId?: string;
   team?: string;
   q?: string;
   date?: string; // YYYY-MM-DD
+  tzOffsetMinutes?: number; // East of UTC (e.g. 330 for IST UTC+05:30)
+  includeDemo?: boolean;
+  page?: number;
   limit?: number;
 }
 
@@ -100,7 +104,12 @@ export function serializeBall(ball: {
 }
 
 export async function listMatches(filters: MatchListFilters = {}) {
-  const cacheKey = `matches:${JSON.stringify(filters)}`;
+  const result = await listMatchesPaginated(filters);
+  return result.matches;
+}
+
+export async function listMatchesPaginated(filters: MatchListFilters = {}) {
+  const cacheKey = `matches:v2:${JSON.stringify(filters)}`;
   const cached = await cacheGet<Awaited<ReturnType<typeof queryMatches>>>(cacheKey);
   if (cached) return cached;
 
@@ -109,9 +118,45 @@ export async function listMatches(filters: MatchListFilters = {}) {
   return result;
 }
 
+function sortRank(status: string): number {
+  if (status === 'live') return 0;
+  if (status === 'upcoming') return 1;
+  if (status === 'completed') return 2;
+  return 3; // abandoned | cancelled | postponed
+}
+
+function compareMatchesForDiscovery(
+  a: { status: string; scheduledAt: Date | null; completedAt: Date | null; updatedAt: Date },
+  b: { status: string; scheduledAt: Date | null; completedAt: Date | null; updatedAt: Date }
+): number {
+  const ra = sortRank(a.status);
+  const rb = sortRank(b.status);
+  if (ra !== rb) return ra - rb;
+
+  if (a.status === 'live') {
+    const uDiff = b.updatedAt.getTime() - a.updatedAt.getTime();
+    if (uDiff !== 0) return uDiff;
+    return (a.scheduledAt?.getTime() ?? Number.MAX_SAFE_INTEGER) - (b.scheduledAt?.getTime() ?? Number.MAX_SAFE_INTEGER);
+  }
+  if (a.status === 'upcoming') {
+    // Earliest scheduled start time first
+    const sA = a.scheduledAt?.getTime() ?? Number.MAX_SAFE_INTEGER;
+    const sB = b.scheduledAt?.getTime() ?? Number.MAX_SAFE_INTEGER;
+    if (sA !== sB) return sA - sB;
+    return b.updatedAt.getTime() - a.updatedAt.getTime();
+  }
+  // Completed / abandoned / cancelled / postponed: newest match date first
+  const tA = (a.scheduledAt ?? a.completedAt ?? a.updatedAt).getTime();
+  const tB = (b.scheduledAt ?? b.completedAt ?? b.updatedAt).getTime();
+  return tB - tA;
+}
+
 async function queryMatches(filters: MatchListFilters) {
   const where: Prisma.MatchWhereInput = {};
 
+  if (filters.includeDemo === false) {
+    where.isDemo = false;
+  }
   if (filters.status) {
     where.status = filters.status as MatchStatus;
   }
@@ -148,12 +193,17 @@ async function queryMatches(filters: MatchListFilters) {
     ];
   }
   if (filters.date && /^\d{4}-\d{2}-\d{2}$/.test(filters.date)) {
-    const start = new Date(`${filters.date}T00:00:00.000Z`);
-    const end = new Date(`${filters.date}T23:59:59.999Z`);
-    where.scheduledAt = { gte: start, lte: end };
+    const range = utcDateRangeForLocalDate(filters.date, filters.tzOffsetMinutes ?? 0);
+    if (range) {
+      where.scheduledAt = range;
+    }
   }
 
-  const matches = await prisma.match.findMany({
+  const limit = Math.min(Math.max(1, filters.limit ?? 100), 200);
+  const page = Math.max(1, filters.page ?? 1);
+  const total = await prisma.match.count({ where });
+
+  const allMatching = await prisma.match.findMany({
     where,
     include: {
       innings: {
@@ -163,13 +213,45 @@ async function queryMatches(filters: MatchListFilters) {
         select: { id: true, name: true, shortName: true, category: true },
       },
     },
-    orderBy: [{ status: 'asc' }, { scheduledAt: 'asc' }, { updatedAt: 'desc' }],
-    take: Math.min(Math.max(1, filters.limit ?? 100), 200),
+    orderBy:
+      filters.status === 'completed'
+        ? [{ completedAt: 'desc' }, { scheduledAt: 'desc' }, { updatedAt: 'desc' }]
+        : filters.status === 'upcoming'
+          ? [{ scheduledAt: 'asc' }, { updatedAt: 'desc' }]
+          : [{ updatedAt: 'desc' }],
+    take: Math.max(limit * page, 500),
   });
 
-  return matches.map((m) => {
+  const sorted = [...allMatching].sort(compareMatchesForDiscovery);
+  const startIdx = (page - 1) * limit;
+  const matches = sorted.slice(startIdx, startIdx + limit);
+
+  const counts = {
+    live: 0,
+    upcoming: 0,
+    completed: 0,
+    nonLive: 0,
+  };
+  for (const m of sorted) {
+    if (m.status === MatchStatus.live) counts.live += 1;
+    else if (m.status === MatchStatus.upcoming) counts.upcoming += 1;
+    else if (m.status === MatchStatus.completed) counts.completed += 1;
+    else counts.nonLive += 1;
+  }
+
+  return {
+    total,
+    page,
+    limit,
+    totalPages: Math.max(1, Math.ceil(total / limit)),
+    counts,
+    matches: matches.map((m) => {
     const activeInn = m.innings.find((i) => i.inningsNumber === m.currentInnings) ?? m.innings[0];
-    const meta = (m.metadata as { bbbEnabled?: boolean; scoreSummary?: Array<{ inningLabel: string; runs: number; wickets: number; overs: number }> } | null) ?? {};
+    const meta = (m.metadata as {
+      bbbEnabled?: boolean;
+      statusText?: string;
+      scoreSummary?: Array<{ inningLabel: string; runs: number; wickets: number; overs: number }>;
+    } | null) ?? {};
     const sourceType = resolveSourceType(m);
     const summaryScore =
       !activeInn && meta.scoreSummary && meta.scoreSummary.length > 0
@@ -190,6 +272,8 @@ async function queryMatches(filters: MatchListFilters) {
       bbbEnabled: Boolean(meta.bbbEnabled),
       providerAttribution: sourceType === 'CRICKETDATA' ? 'CricketData.org' : null,
       status: m.status,
+      statusText: meta.statusText ?? m.resultText ?? null,
+      scoreSummary: Array.isArray(meta.scoreSummary) ? meta.scoreSummary : [],
       scheduledAt: m.scheduledAt?.toISOString() ?? null,
       startedAt: m.startedAt?.toISOString() ?? null,
       completedAt: m.completedAt?.toISOString() ?? null,
@@ -222,7 +306,8 @@ async function queryMatches(filters: MatchListFilters) {
           ? `${summaryScore.inningLabel}: ${summaryScore.runs}/${summaryScore.wickets} (${summaryScore.overs})`
           : null,
     };
-  });
+  }),
+  };
 }
 
 export async function getMatchDetail(matchId: string) {
@@ -271,7 +356,7 @@ export async function getMatchDetail(matchId: string) {
   const latestBall = latestBalls[0] ?? null;
 
   const sourceType = resolveSourceType(match);
-  const fullMeta = (match.metadata as { bbbEnabled?: boolean; scoreSummary?: unknown[] } | null) ?? {};
+  const fullMeta = (match.metadata as { bbbEnabled?: boolean; statusText?: string; scoreSummary?: unknown[] } | null) ?? {};
   return {
     id: match.id,
     title: match.title,
@@ -287,6 +372,7 @@ export async function getMatchDetail(matchId: string) {
     sourceType,
     bbbEnabled: Boolean(fullMeta.bbbEnabled),
     providerAttribution: sourceType === 'CRICKETDATA' ? 'CricketData.org' : null,
+    statusText: fullMeta.statusText ?? match.resultText ?? null,
     scoreSummary: Array.isArray(fullMeta.scoreSummary) ? fullMeta.scoreSummary : [],
     status: match.status,
     scheduledAt: match.scheduledAt?.toISOString() ?? null,

@@ -644,8 +644,8 @@ export async function recordManualDelivery(matchId: string, input: ManualDeliver
       include: { innings: { orderBy: { inningsNumber: 'asc' } } },
     });
 
-    if (match.status === MatchStatus.completed) {
-      throw new HttpError(409, 'Cannot score delivery: match is already completed.');
+    if (match.status !== MatchStatus.live) {
+      throw new HttpError(409, `Cannot score delivery: match status is ${match.status} (must be live).`);
     }
     if (input.expectedSeq !== undefined && match.currentSeq !== input.expectedSeq) {
       throw new HttpError(

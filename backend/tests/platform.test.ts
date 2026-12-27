@@ -268,35 +268,69 @@ describe('Platform Evolution — Multi-Match, Provider Sync, Series & WS Isolati
   });
 
   it('keeps WebSocket rooms strictly isolated between simultaneous matches', async () => {
-    const roomALogs: string[] = [];
-    const roomBLogs: string[] = [];
+    const roomALogs: Array<{ matchId: string; seq: number }> = [];
+    const roomBLogs: Array<{ matchId: string; seq: number }> = [];
+
+    let resolveRoomAReplay!: () => void;
+    let resolveRoomBConnected!: () => void;
+    let resolveRoomBPong!: () => void;
+    const roomAReplayDone = new Promise<void>((resolve) => {
+      resolveRoomAReplay = resolve;
+    });
+    const roomBConnected = new Promise<void>((resolve) => {
+      resolveRoomBConnected = resolve;
+    });
+    const roomBPong = new Promise<void>((resolve) => {
+      resolveRoomBPong = resolve;
+    });
 
     const wsA = new WebSocket(`ws://127.0.0.1:${port}/ws?matchId=${liveMatchDbId}&since=0`);
     const wsB = new WebSocket(`ws://127.0.0.1:${port}/ws?matchId=${upcMatchDbId}&since=0`);
 
-    await Promise.all([
-      new Promise<void>((res) => wsA.once('open', () => res())),
-      new Promise<void>((res) => wsB.once('open', () => res())),
-    ]);
-
+    // Attach listeners BEFORE sockets open so fast initial replay frames are never missed.
     wsA.on('message', (d) => {
-      const m = JSON.parse(d.toString()) as { type: string; matchId?: string };
-      if (m.type === 'ball' && m.matchId) roomALogs.push(m.matchId);
+      const m = JSON.parse(d.toString()) as { type: string; matchId?: string; seq?: number };
+      if (m.type === 'ball' && m.matchId && typeof m.seq === 'number') {
+        roomALogs.push({ matchId: m.matchId, seq: m.seq });
+        if (roomALogs.length === 2) resolveRoomAReplay();
+      }
     });
     wsB.on('message', (d) => {
-      const m = JSON.parse(d.toString()) as { type: string; matchId?: string };
-      if (m.type === 'ball' && m.matchId) roomBLogs.push(m.matchId);
+      const m = JSON.parse(d.toString()) as { type: string; matchId?: string; seq?: number };
+      if (m.type === 'connected') resolveRoomBConnected();
+      if (m.type === 'pong') resolveRoomBPong();
+      if (m.type === 'ball' && m.matchId && typeof m.seq === 'number') {
+        roomBLogs.push({ matchId: m.matchId, seq: m.seq });
+      }
     });
 
-    await new Promise((r) => setTimeout(r, 400));
+    try {
+      await Promise.race([
+        Promise.all([roomAReplayDone, roomBConnected]),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error('Timed out waiting for WebSocket replay/connected frames')), 5000)
+        ),
+      ]);
 
-    // Room A receives its 2 balls; Room B receives ZERO balls from Room A!
-    expect(roomALogs.length).toBe(2);
-    expect(roomALogs.every((id) => id === liveMatchDbId)).toBe(true);
-    expect(roomBLogs).toHaveLength(0);
+      // Send a ping/pong barrier on Room B after Room A replay completes to flush any in-flight frames.
+      wsB.send(JSON.stringify({ type: 'ping' }));
+      await Promise.race([
+        roomBPong,
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error('Timed out waiting for Room B pong barrier')), 5000)
+        ),
+      ]);
 
-    wsA.close();
-    wsB.close();
+      // Room A receives its 2 balls in ascending sequence with zero duplicates; Room B receives zero balls.
+      expect(roomALogs).toHaveLength(2);
+      expect(roomALogs.every((e) => e.matchId === liveMatchDbId)).toBe(true);
+      expect(roomALogs.map((e) => e.seq)).toEqual([1, 2]);
+      expect(new Set(roomALogs.map((e) => e.seq)).size).toBe(2);
+      expect(roomBLogs).toHaveLength(0);
+    } finally {
+      wsA.close();
+      wsB.close();
+    }
   });
 
   it('returns accurate scorecard derived from synced provider deliveries', async () => {

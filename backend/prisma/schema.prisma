@@ -16,6 +16,9 @@ enum MatchStatus {
   upcoming
   live
   completed
+  abandoned
+  cancelled
+  postponed
 }
 
 enum InningsStatus {

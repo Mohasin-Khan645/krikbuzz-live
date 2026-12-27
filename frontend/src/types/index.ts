@@ -139,6 +139,16 @@ export interface InningsScorecard {
 
 export type DataSourceType = 'CRICKETDATA' | 'ADMIN_MANAGED' | 'SIMULATED_DEMO';
 
+export type MatchStatusValue = 'upcoming' | 'live' | 'completed' | 'abandoned' | 'cancelled' | 'postponed';
+
+export interface ScoreSummaryItem {
+  inningLabel: string;
+  runs: number;
+  wickets: number;
+  overs: number;
+  legalBalls?: number | null;
+}
+
 export interface MatchListItem {
   id: string;
   title: string;
@@ -153,7 +163,9 @@ export interface MatchListItem {
   sourceType?: DataSourceType;
   bbbEnabled?: boolean;
   providerAttribution?: string | null;
-  status: 'upcoming' | 'live' | 'completed';
+  status: MatchStatusValue;
+  statusText?: string | null;
+  scoreSummary?: ScoreSummaryItem[];
   scheduledAt?: string | null;
   startedAt?: string | null;
   completedAt?: string | null;
@@ -214,8 +226,11 @@ export interface SeriesDetail extends Omit<SeriesItem, 'matchCount' | 'hasStandi
     matchNumber: string | null;
     venue: string;
     format: string;
-    status: 'upcoming' | 'live' | 'completed';
+    status: MatchStatusValue;
+    statusText?: string | null;
     isDemo: boolean;
+    sourceType?: DataSourceType;
+    providerAttribution?: string | null;
     scheduledAt: string | null;
     resultText: string | null;
     teamA: TeamInfo;
@@ -251,7 +266,9 @@ export interface MatchDetail {
   sourceType?: DataSourceType;
   bbbEnabled?: boolean;
   providerAttribution?: string | null;
-  status: 'upcoming' | 'live' | 'completed';
+  status: MatchStatusValue;
+  statusText?: string | null;
+  scoreSummary?: ScoreSummaryItem[];
   teamA: TeamInfo;
   teamB: TeamInfo;
   tossWinner: string;
@@ -344,6 +361,10 @@ export interface AdminOverview {
     title: string;
     status: string;
     isDemo: boolean;
+    sourceType?: DataSourceType;
+    teamAShort?: string;
+    teamBShort?: string;
+    scheduledAt?: string | null;
     currentSeq: number;
     currentInnings: number;
     cycleCount: number;

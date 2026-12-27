@@ -23,22 +23,27 @@ export function MatchHeaderStrip({ match }: { match: MatchDetail }) {
   const battingTeam = battingShort === match.teamA.short ? match.teamA : match.teamB;
   const bowlingTeam = battingShort === match.teamA.short ? match.teamB : match.teamA;
 
+  const latestSummary =
+    !currentScorecard && match.scoreSummary && match.scoreSummary.length > 0
+      ? match.scoreSummary[match.scoreSummary.length - 1]
+      : null;
+
   const runs =
     latestBall && latestBall.inningsNumber === match.currentInnings
       ? latestBall.scoreAfter
-      : currentScorecard?.totalRuns ?? 0;
+      : currentScorecard?.totalRuns ?? latestSummary?.runs ?? 0;
   const wickets =
     latestBall && latestBall.inningsNumber === match.currentInnings
       ? latestBall.wicketsAfter
-      : currentScorecard?.wickets ?? 0;
+      : currentScorecard?.wickets ?? latestSummary?.wickets ?? 0;
   const overs =
     latestBall && latestBall.inningsNumber === match.currentInnings
       ? latestBall.oversAfter
-      : currentScorecard?.overs ?? '0.0';
+      : currentScorecard?.overs ?? (latestSummary ? String(latestSummary.overs) : '0.0');
   const legalBalls =
     latestBall && latestBall.inningsNumber === match.currentInnings
       ? latestBall.legalBallsAfter
-      : currentScorecard?.legalBalls ?? 0;
+      : currentScorecard?.legalBalls ?? latestSummary?.legalBalls ?? 0;
   const crr = legalBalls > 0 ? ((runs * 6) / legalBalls).toFixed(2) : '0.00';
 
   const remainingRuns = match.targetRuns ? Math.max(0, match.targetRuns - runs) : null;
@@ -96,6 +101,8 @@ export function MatchHeaderStrip({ match }: { match: MatchDetail }) {
                 <p className="text-xs text-scoreboard-muted mt-1.5">
                   {match.resultText ? (
                     <span className="text-accent font-semibold">{match.resultText}</span>
+                  ) : match.statusText && !currentScorecard ? (
+                    <span className="text-accent font-semibold">{match.statusText}</span>
                   ) : match.targetRuns && remainingRuns !== null ? (
                     <span className="tabular-nums">
                       Target <strong className="text-scoreboard-ink">{match.targetRuns}</strong> • Need{' '}
@@ -104,7 +111,9 @@ export function MatchHeaderStrip({ match }: { match: MatchDetail }) {
                     </span>
                   ) : (
                     <span>
-                      {match.tossWinner} won the toss and opted to {match.tossDecision} •{' '}
+                      {match.tossWinner && match.tossWinner !== 'TBD'
+                        ? `${match.tossWinner} won the toss and opted to ${match.tossDecision} • `
+                        : ''}
                       {match.oversLimit}-over {match.format}
                     </span>
                   )}

@@ -1,6 +1,11 @@
 import { cacheGet, cacheSet } from '../lib/cache.js';
 import { logger } from '../lib/logger.js';
 import { reconcileProviderReportedQuota, reserveProviderHit } from '../lib/providerQuota.js';
+import {
+  normalizeMatchStatus,
+  parseProviderUtcTimestamp,
+  type NormalizedMatchStatus,
+} from '../services/matchStatus.js';
 import type {
   CricketDataProvider,
   ProviderBallDTO,
@@ -182,10 +187,12 @@ function determineCategory(matchType?: string, name?: string): 'international' |
   return 'domestic';
 }
 
-function determineStatus(m: CricApiMatch): 'upcoming' | 'live' | 'completed' {
-  if (m.matchEnded === true) return 'completed';
-  if (m.matchStarted === true) return 'live';
-  return 'upcoming';
+function determineStatus(m: CricApiMatch): NormalizedMatchStatus {
+  return normalizeMatchStatus({
+    statusText: m.status,
+    matchStarted: m.matchStarted,
+    matchEnded: m.matchEnded,
+  });
 }
 
 export function normalizeCricketDataMatch(m: CricApiMatch): ProviderMatchDTO | null {
@@ -218,22 +225,35 @@ export function normalizeCricketDataMatch(m: CricApiMatch): ProviderMatchDTO | n
     : [];
 
   const title = (m.name ?? `${teamAName} vs ${teamBName}`).trim();
-  const scheduledAt = m.dateTimeGMT
-    ? new Date(m.dateTimeGMT.endsWith('Z') ? m.dateTimeGMT : `${m.dateTimeGMT}Z`).toISOString()
-    : m.date
-      ? new Date(`${m.date}T00:00:00.000Z`).toISOString()
-      : undefined;
+  const titleParts = title.split(',').map((p) => p.trim()).filter(Boolean);
+  let seriesName = 'CricketData.org Feed';
+  if (titleParts.length >= 2) {
+    const lastPart = titleParts[titleParts.length - 1];
+    if (/^\d{4}(?:-\d{2,4})?$/.test(lastPart) && titleParts.length >= 3) {
+      seriesName = `${titleParts[titleParts.length - 2]}, ${lastPart}`;
+    } else {
+      seriesName = lastPart;
+    }
+  }
+  const scheduledAt = parseProviderUtcTimestamp(m.dateTimeGMT, m.date);
+  const statusText = (m.status ?? '').trim() || undefined;
+  const isFinalResult =
+    status === 'completed' ||
+    status === 'abandoned' ||
+    status === 'cancelled' ||
+    status === 'postponed';
 
   return {
     providerId,
     title,
     seriesProviderId: m.series_id?.trim() || undefined,
-    seriesName: title.includes(',') ? title.split(',').slice(-1)[0].trim() : 'CricketData.org Feed',
+    seriesName,
     category,
     venue: (m.venue ?? 'Venue TBA').trim(),
     format,
     oversLimit,
     status,
+    statusText,
     scheduledAt: scheduledAt && !Number.isNaN(Date.parse(scheduledAt)) ? scheduledAt : undefined,
     teamA: {
       providerId: teamAShort.toLowerCase(),
@@ -249,7 +269,7 @@ export function normalizeCricketDataMatch(m: CricApiMatch): ProviderMatchDTO | n
       flagCode: '',
       isInternational: category === 'international',
     },
-    resultText: status === 'completed' ? (m.status ?? 'Completed').trim() : undefined,
+    resultText: isFinalResult ? (statusText ?? status.charAt(0).toUpperCase() + status.slice(1)) : undefined,
     bbbEnabled: m.bbbEnabled === true,
     fantasyEnabled: m.fantasyEnabled === true,
     hasSquad: m.hasSquad === true,
@@ -273,7 +293,7 @@ export class CricketDataOrgProvider implements CricketDataProvider {
   }) {
     this.apiKey = options.apiKey.trim();
     this.baseUrl = (options.baseUrl?.trim() || 'https://api.cricapi.com/v1').replace(/\/+$/, '');
-    this.timeoutMs = options.timeoutMs ?? 8000;
+    this.timeoutMs = options.timeoutMs ?? 15000;
     this.hardLimit = options.hardLimit ?? 80;
   }
 
@@ -376,9 +396,13 @@ export class CricketDataOrgProvider implements CricketDataProvider {
       return sanitized;
     } catch (err) {
       const isTimeout = err instanceof Error && err.name === 'AbortError';
+      const causeCode =
+        err instanceof Error && typeof (err as { cause?: { code?: string } }).cause?.code === 'string'
+          ? ` (${(err as { cause: { code: string } }).cause.code})`
+          : '';
       const safeMsg = isTimeout
         ? `CricketData.org request timed out after ${this.timeoutMs}ms`
-        : this.redact(err instanceof Error ? err.message : String(err));
+        : this.redact(`${err instanceof Error ? err.message : String(err)}${causeCode}`);
       logger.warn('CricketData.org provider request failed', { endpoint, err: safeMsg });
       throw new Error(safeMsg);
     } finally {

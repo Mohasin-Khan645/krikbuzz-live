@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { Role } from '@prisma/client';
 import { z } from 'zod';
-import { getBallsSince, getMatchDetail, listMatches } from '../services/matchService.js';
+import { getBallsSince, getMatchDetail, listMatchesPaginated } from '../services/matchService.js';
 import { simulateNextBall } from '../services/simulatorCore.js';
 import { requireAuth, requireRole } from '../middleware/auth.js';
 import { prisma } from '../lib/prisma.js';
@@ -11,24 +11,34 @@ import { getCricketDataProvider } from '../providers/index.js';
 export const matchesRouter = Router();
 
 const listQuerySchema = z.object({
-  status: z.enum(['live', 'upcoming', 'completed']).optional(),
+  status: z.enum(['live', 'upcoming', 'completed', 'abandoned', 'cancelled', 'postponed']).optional(),
   category: z.string().max(40).optional(),
   seriesId: z.string().max(80).optional(),
   team: z.string().max(60).optional(),
   q: z.string().max(120).optional(),
   date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  tzOffsetMinutes: z.coerce.number().int().min(-720).max(840).optional(),
+  includeDemo: z
+    .enum(['true', 'false'])
+    .optional()
+    .transform((v) => (v === undefined ? undefined : v === 'true')),
+  page: z.coerce.number().int().min(1).optional(),
   limit: z.coerce.number().int().min(1).max(200).optional(),
 });
 
 matchesRouter.get('/matches', async (req, res, next) => {
   try {
     const filters = listQuerySchema.parse(req.query);
-    const matches = await listMatches(filters);
+    const result = await listMatchesPaginated(filters);
     const provider = getCricketDataProvider().getStatus();
     res.json({
-      matches,
+      matches: result.matches,
       meta: {
-        total: matches.length,
+        total: result.total,
+        page: result.page,
+        limit: result.limit,
+        totalPages: result.totalPages,
+        counts: result.counts,
         providerConfigured: provider.configured,
         providerName: provider.name,
       },

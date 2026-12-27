@@ -12,10 +12,14 @@ import type {
   ProviderSeriesDTO,
   ProviderStandingDTO,
 } from '../providers/cricketDataProvider.js';
+import type { NormalizedMatchStatus } from './matchStatus.js';
 
-function mapStatus(status: 'upcoming' | 'live' | 'completed'): MatchStatus {
+function mapStatus(status: NormalizedMatchStatus): MatchStatus {
   if (status === 'upcoming') return MatchStatus.upcoming;
   if (status === 'completed') return MatchStatus.completed;
+  if (status === 'abandoned') return MatchStatus.abandoned;
+  if (status === 'cancelled') return MatchStatus.cancelled;
+  if (status === 'postponed') return MatchStatus.postponed;
   return MatchStatus.live;
 }
 
@@ -85,22 +89,17 @@ async function upsertTeamFromDTO(
   providerName: string,
   team: { providerId: string; name: string; shortName: string; flagCode?: string; country?: string; isInternational?: boolean }
 ) {
-  const existingByShort = await prisma.team.findUnique({ where: { shortName: team.shortName } });
-  if (existingByShort) {
-    return prisma.team.update({
-      where: { id: existingByShort.id },
-      data: {
-        name: team.name,
-        flagCode: team.flagCode ?? existingByShort.flagCode,
-        country: team.country ?? existingByShort.country,
-        isInternational: team.isInternational ?? existingByShort.isInternational,
-        providerName,
-        providerId: team.providerId,
-      },
-    });
-  }
-  return prisma.team.create({
-    data: {
+  return prisma.team.upsert({
+    where: { shortName: team.shortName },
+    update: {
+      name: team.name,
+      ...(team.flagCode !== undefined ? { flagCode: team.flagCode } : {}),
+      ...(team.country !== undefined ? { country: team.country } : {}),
+      ...(team.isInternational !== undefined ? { isInternational: team.isInternational } : {}),
+      providerName,
+      providerId: team.providerId,
+    },
+    create: {
       name: team.name,
       shortName: team.shortName,
       flagCode: team.flagCode ?? '',
@@ -121,24 +120,60 @@ export function deriveDataSourceType(match: { isDemo: boolean; providerName?: st
 }
 
 export async function upsertMatchFromDTO(providerName: string, dto: ProviderMatchDTO) {
-  await Promise.all([
-    upsertTeamFromDTO(providerName, dto.teamA),
-    upsertTeamFromDTO(providerName, dto.teamB),
-  ]);
+  await upsertTeamFromDTO(providerName, dto.teamA);
+  if (dto.teamB.shortName !== dto.teamA.shortName) {
+    await upsertTeamFromDTO(providerName, dto.teamB);
+  }
 
   let seriesId: string | null = null;
   if (dto.seriesProviderId) {
-    const series = await prisma.series.findUnique({
+    const cleanSeriesName = dto.seriesName?.trim() || '';
+    const existingSeries = await prisma.series.findUnique({
       where: { providerName_providerId: { providerName, providerId: dto.seriesProviderId } },
-      select: { id: true },
+      select: { id: true, name: true },
     });
-    seriesId = series?.id ?? null;
+    if (existingSeries) {
+      seriesId = existingSeries.id;
+      if (cleanSeriesName && (/^\d{4}(?:-\d{2,4})?$/.test(existingSeries.name.trim()) || existingSeries.name === 'CricketData.org Feed')) {
+        await prisma.series.update({
+          where: { id: existingSeries.id },
+          data: {
+            name: cleanSeriesName,
+            shortName: cleanSeriesName.slice(0, 28),
+            lastSyncedAt: new Date(),
+          },
+        });
+      }
+    } else if (cleanSeriesName) {
+      const createdSeries = await prisma.series.upsert({
+        where: { providerName_providerId: { providerName, providerId: dto.seriesProviderId } },
+        update: {
+          name: cleanSeriesName,
+          shortName: cleanSeriesName.slice(0, 28),
+          lastSyncedAt: new Date(),
+        },
+        create: {
+          name: cleanSeriesName,
+          shortName: cleanSeriesName.slice(0, 28),
+          category: dto.category,
+          format: dto.format,
+          status: dto.status === 'live' ? 'live' : dto.status === 'upcoming' ? 'upcoming' : 'completed',
+          isPopular: false,
+          isDemo: false,
+          providerName,
+          providerId: dto.seriesProviderId,
+          lastSyncedAt: new Date(),
+        },
+        select: { id: true },
+      });
+      seriesId = createdSeries.id;
+    }
   }
 
   const deterministicId = `${providerName}-${dto.providerId}`.toLowerCase().replace(/[^a-z0-9-_]/g, '-');
   const existing = await prisma.match.findUnique({
     where: { providerName_providerId: { providerName, providerId: dto.providerId } },
-    select: { id: true, metadata: true, isDemo: true },
+    select: { id: true, metadata: true, isDemo: true, startedAt: true, completedAt: true },
   });
 
   // Never overwrite simulated demo match metadata via external provider sync
@@ -146,6 +181,7 @@ export async function upsertMatchFromDTO(providerName: string, dto: ProviderMatc
     return prisma.match.findUniqueOrThrow({ where: { id: existing.id } });
   }
 
+  const mappedStatus = mapStatus(dto.status);
   const existingMeta = (existing?.metadata as Record<string, unknown> | null) ?? {};
   const nextMeta: Record<string, unknown> = {
     ...existingMeta,
@@ -153,9 +189,11 @@ export async function upsertMatchFromDTO(providerName: string, dto: ProviderMatc
     bbbEnabled: dto.bbbEnabled ?? existingMeta.bbbEnabled ?? false,
     fantasyEnabled: dto.fantasyEnabled ?? existingMeta.fantasyEnabled ?? false,
     hasSquad: dto.hasSquad ?? existingMeta.hasSquad ?? false,
+    ...(dto.statusText ? { statusText: dto.statusText } : {}),
     ...(dto.scoreSummary && dto.scoreSummary.length > 0 ? { scoreSummary: dto.scoreSummary } : {}),
   };
 
+  const now = new Date();
   const data: Prisma.MatchUncheckedCreateInput = {
     id: existing?.id ?? deterministicId,
     title: dto.title,
@@ -167,10 +205,14 @@ export async function upsertMatchFromDTO(providerName: string, dto: ProviderMatc
     format: dto.format,
     oversLimit: dto.oversLimit,
     isDemo: false,
-    status: mapStatus(dto.status),
+    status: mappedStatus,
     scheduledAt: dto.scheduledAt ? new Date(dto.scheduledAt) : null,
-    startedAt: dto.startedAt ? new Date(dto.startedAt) : null,
-    completedAt: dto.completedAt ? new Date(dto.completedAt) : null,
+    startedAt: dto.startedAt
+      ? new Date(dto.startedAt)
+      : existing?.startedAt ?? (mappedStatus === MatchStatus.live ? now : null),
+    completedAt: dto.completedAt
+      ? new Date(dto.completedAt)
+      : existing?.completedAt ?? null,
     teamAName: dto.teamA.name,
     teamAShort: dto.teamA.shortName,
     teamAFlag: dto.teamA.flagCode ?? dto.teamA.shortName.slice(0, 2),
@@ -382,6 +424,105 @@ export async function syncCurrentMatchesOnly(
     return { status: 'skipped', processed: 0, reason: 'Another worker holds the sync lock' };
   }
   return { status: 'ok', processed: locked.result ?? 0 };
+}
+
+/**
+ * Quota-friendly discovery sync for automatic background execution.
+ * Issues ONLY `currentMatches` + `matches` (2 API hits per cycle; cached 5m / 30m).
+ * Keeps live matches, upcoming fixtures, and completed results fresh without wasting quota on series/scorecards.
+ */
+export async function syncDiscoveryMatches(
+  overrideProvider?: CricketDataProvider
+): Promise<{
+  status: 'ok' | 'skipped' | 'error';
+  processed: number;
+  liveFetched: number;
+  fixturesFetched: number;
+  reason?: string;
+}> {
+  const provider = overrideProvider ?? getCricketDataProvider();
+  if (!provider.isConfigured()) {
+    return {
+      status: 'skipped',
+      processed: 0,
+      liveFetched: 0,
+      fixturesFetched: 0,
+      reason: provider.getStatus().reason,
+    };
+  }
+
+  const locked = await withDistributedLock('sync:lock:discovery', 60_000, async () => {
+    const start = Date.now();
+    const seen = new Set<string>();
+    let liveFetched = 0;
+    let fixturesFetched = 0;
+    let errors: string[] = [];
+
+    // 1. Live & recent matches
+    try {
+      const liveMatches = await provider.getLiveMatches();
+      liveFetched = liveMatches.length;
+      for (const lm of liveMatches) {
+        await upsertMatchFromDTO(provider.name, lm);
+        seen.add(lm.providerId);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      errors.push(`currentMatches: ${msg}`);
+      logger.error('Provider discovery sync failed for currentMatches', { provider: provider.name, err: msg });
+    }
+
+    // 2. Upcoming & scheduled fixtures (do not let one failure wipe out the other)
+    try {
+      const fixtures = await provider.getFixtures();
+      fixturesFetched = fixtures.length;
+      for (const fx of fixtures) {
+        if (seen.has(fx.providerId)) continue;
+        await upsertMatchFromDTO(provider.name, fx);
+        seen.add(fx.providerId);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      errors.push(`matches: ${msg}`);
+      logger.error('Provider discovery sync failed for fixtures', { provider: provider.name, err: msg });
+    }
+
+    await cacheDelPrefix('matches:');
+    await cacheDelPrefix('series:');
+
+    const status = seen.size > 0 ? 'ok' : errors.length > 0 ? 'error' : 'ok';
+    await logSync({
+      providerName: provider.name,
+      syncType: 'discovery',
+      status,
+      recordsProcessed: seen.size,
+      durationMs: Date.now() - start,
+      errorMessage: errors.length > 0 ? errors.join(' | ') : undefined,
+    });
+
+    if (status === 'error') {
+      throw new Error(errors.join(' | '));
+    }
+
+    return { processed: seen.size, liveFetched, fixturesFetched, reason: errors.length > 0 ? errors.join(' | ') : undefined };
+  });
+
+  if (!locked.acquired) {
+    return {
+      status: 'skipped',
+      processed: 0,
+      liveFetched: 0,
+      fixturesFetched: 0,
+      reason: 'Another worker holds the sync lock',
+    };
+  }
+  return {
+    status: 'ok',
+    processed: locked.result?.processed ?? 0,
+    liveFetched: locked.result?.liveFetched ?? 0,
+    fixturesFetched: locked.result?.fixturesFetched ?? 0,
+    reason: locked.result?.reason,
+  };
 }
 
 /**

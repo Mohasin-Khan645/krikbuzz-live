@@ -1,5 +1,13 @@
+import dns from 'node:dns';
+import net from 'node:net';
 import http from 'http';
 import { createApp } from './app.js';
+
+// Prevent Node.js 22 Happy Eyeballs dual-stack timeouts (ETIMEDOUT / ENETUNREACH) inside Docker.
+dns.setDefaultResultOrder('ipv4first');
+if (typeof net.setDefaultAutoSelectFamily === 'function') {
+  net.setDefaultAutoSelectFamily(false);
+}
 import { env } from './config/env.js';
 import { logger } from './lib/logger.js';
 import { prisma } from './lib/prisma.js';

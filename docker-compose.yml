@@ -87,6 +87,11 @@ services:
       DEMO_MATCH_ID: ${DEMO_MATCH_ID:-demo}
       SIMULATOR_INTERVAL_MS: ${SIMULATOR_INTERVAL_MS:-3000}
       SIMULATOR_ENABLED: "true"
+      CRICKET_DATA_PROVIDER: ${CRICKET_DATA_PROVIDER:-cricketdata}
+      CRICKET_DATA_BASE_URL: ${CRICKET_DATA_BASE_URL:-https://api.cricapi.com/v1}
+      CRICKETDATA_DAILY_HARD_LIMIT: ${CRICKETDATA_DAILY_HARD_LIMIT:-80}
+      CRICKET_SYNC_ENABLED: ${CRICKET_SYNC_ENABLED:-true}
+      CRICKET_SYNC_INTERVAL_MS: ${CRICKET_SYNC_INTERVAL_MS:-3600000}
     command: ["node", "dist/simulator.js"]
     healthcheck:
       disable: true

@@ -18,7 +18,7 @@ import {
   Skeleton,
   TeamCrest,
 } from '../components/ui/Primitives';
-import { formatTimeAgo } from '../lib/format';
+import { formatISTDate, formatISTDateTime, formatTimeAgo } from '../lib/format';
 import type { MatchDetail, MatchListItem, SeriesItem, TeamDirectoryItem } from '../types';
 
 function FeaturedScoreboard({
@@ -104,7 +104,7 @@ function FeaturedScoreboard({
               </div>
               <p className="text-xs text-scoreboard-muted mt-1.5 truncate">
                 {matchItem.venue} • {matchItem.oversLimit}-over {matchItem.format}
-                {matchItem.tossWinner ? ` • ${matchItem.tossWinner} chose to ${matchItem.tossDecision}` : ''}
+                {matchItem.tossWinner && matchItem.tossWinner !== 'TBD' ? ` • ${matchItem.tossWinner} chose to ${matchItem.tossDecision}` : ''}
               </p>
             </div>
           </div>
@@ -126,10 +126,13 @@ function FeaturedScoreboard({
               </>
             ) : (
               <span className="font-display font-bold text-4xl text-scoreboard-ink tabular-nums">
-                {matchItem.liveScore || 'In progress'}
+                {formatCardScore(matchItem.liveScore) || matchItem.statusText || 'In progress'}
               </span>
             )}
           </div>
+          {matchItem.statusText && runs === null && (
+            <p className="text-xs text-accent font-medium">{matchItem.statusText}</p>
+          )}
 
           <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-xs text-scoreboard-muted tabular-nums">
             {detail?.targetRuns && runs !== null && (
@@ -206,9 +209,28 @@ function formatCardScore(raw: string | null): string | null {
   return m ? m[1] : raw;
 }
 
+function statusBadgeTone(status: MatchListItem['status']): 'accent' | 'neutral' | 'warning' | 'danger' {
+  if (status === 'live') return 'accent';
+  if (status === 'upcoming') return 'warning';
+  if (status === 'abandoned' || status === 'cancelled') return 'danger';
+  return 'neutral';
+}
+
 function MatchCard({ match }: { match: MatchListItem }) {
   const isLive = match.status === 'live';
+  const isUpcoming = match.status === 'upcoming';
   const compactScore = formatCardScore(match.liveScore);
+  const dateLabel = isUpcoming
+    ? formatISTDateTime(match.scheduledAt)
+    : match.scheduledAt
+      ? formatISTDate(match.scheduledAt)
+      : match.matchNumber || `#${match.currentSeq}`;
+  const footerSummary =
+    match.resultText ||
+    (isLive && match.statusText && match.statusText.toLowerCase() !== 'in progress' ? match.statusText : null) ||
+    match.venue ||
+    match.seriesName;
+
   return (
     <Link
       to={`/match/${match.id}`}
@@ -222,7 +244,7 @@ function MatchCard({ match }: { match: MatchListItem }) {
               <span>LIVE</span>
             </Badge>
           ) : (
-            <Badge tone={match.status === 'completed' ? 'neutral' : 'warning'}>
+            <Badge tone={statusBadgeTone(match.status)}>
               {match.status}
             </Badge>
           )}
@@ -231,10 +253,8 @@ function MatchCard({ match }: { match: MatchListItem }) {
           )}
           <span className="text-[10px] font-mono text-dim uppercase">{match.format}</span>
         </div>
-        <span className="text-[10px] font-mono text-dim tabular-nums shrink-0">
-          {match.scheduledAt
-            ? new Date(match.scheduledAt).toLocaleDateString([], { month: 'short', day: 'numeric' })
-            : match.matchNumber || `#${match.currentSeq}`}
+        <span className="text-[10px] font-mono text-dim tabular-nums shrink-0 text-right">
+          {dateLabel}
         </span>
       </div>
 
@@ -257,14 +277,14 @@ function MatchCard({ match }: { match: MatchListItem }) {
             </div>
           ) : (
             <div className="font-mono text-[11px] text-dim uppercase">
-              {match.status === 'upcoming' ? 'Scheduled' : 'Result'}
+              {isUpcoming ? 'Scheduled' : isLive ? 'In play' : match.status}
             </div>
           )}
         </div>
       </div>
 
       <div className="mt-3 pt-2 border-t border-divider flex items-center justify-between gap-2 text-[11px] text-muted">
-        <span className="truncate">{match.resultText || match.venue || match.seriesName}</span>
+        <span className="truncate">{footerSummary}</span>
         <span className="text-accent font-semibold shrink-0 inline-flex items-center gap-0.5">
           Details <ChevronRight className="h-3 w-3" />
         </span>
@@ -280,14 +300,21 @@ export function DiscoveryPage() {
   const [teamFilter, setTeamFilter] = useState('');
   const [seriesFilter, setSeriesFilter] = useState('');
   const [dateFilter, setDateFilter] = useState('');
+  const [showAllUpcoming, setShowAllUpcoming] = useState(false);
+  const [showAllCompleted, setShowAllCompleted] = useState(false);
 
   const queryString = useMemo(() => {
     const params = new URLSearchParams();
+    params.set('includeDemo', 'false');
+    params.set('limit', '100');
     if (statusFilter !== 'all') params.set('status', statusFilter);
     if (categoryFilter !== 'all') params.set('category', categoryFilter);
     if (teamFilter) params.set('team', teamFilter);
     if (seriesFilter) params.set('seriesId', seriesFilter);
-    if (dateFilter) params.set('date', dateFilter);
+    if (dateFilter) {
+      params.set('date', dateFilter);
+      params.set('tzOffsetMinutes', '330'); // Filter calendar day in IST (UTC+05:30)
+    }
     if (search.trim()) params.set('q', search.trim());
     const qs = params.toString();
     return qs ? `?${qs}` : '';
@@ -334,8 +361,35 @@ export function DiscoveryPage() {
   const otherLiveMatches = featuredLiveMatch
     ? realLiveMatches.filter((m) => m.id !== featuredLiveMatch.id)
     : realLiveMatches;
-  const upcomingMatches = publicMatches.filter((m) => m.status === 'upcoming');
-  const completedMatches = publicMatches.filter((m) => m.status === 'completed');
+  const upcomingMatches = useMemo(
+    () =>
+      publicMatches
+        .filter((m) => m.status === 'upcoming')
+        .sort((a, b) => {
+          const tA = a.scheduledAt ? Date.parse(a.scheduledAt) : Number.MAX_SAFE_INTEGER;
+          const tB = b.scheduledAt ? Date.parse(b.scheduledAt) : Number.MAX_SAFE_INTEGER;
+          return tA - tB;
+        }),
+    [publicMatches]
+  );
+  const completedMatches = useMemo(
+    () =>
+      publicMatches
+        .filter((m) => m.status === 'completed')
+        .sort((a, b) => {
+          const tA = Date.parse(a.scheduledAt || a.completedAt || a.updatedAt);
+          const tB = Date.parse(b.scheduledAt || b.completedAt || b.updatedAt);
+          return tB - tA;
+        }),
+    [publicMatches]
+  );
+  const nonLiveOtherMatches = useMemo(
+    () =>
+      publicMatches.filter(
+        (m) => m.status === 'abandoned' || m.status === 'cancelled' || m.status === 'postponed'
+      ),
+    [publicMatches]
+  );
   const seriesList = (seriesQuery.data?.series ?? []).filter((s) => !s.isDemo);
   const teamsList = teamsQuery.data?.teams ?? [];
 
@@ -554,9 +608,18 @@ export function DiscoveryPage() {
               />
             ) : (
               <div className="grid grid-cols-1 gap-2.5">
-                {upcomingMatches.slice(0, 4).map((m) => (
+                {(showAllUpcoming ? upcomingMatches : upcomingMatches.slice(0, 6)).map((m) => (
                   <MatchCard key={m.id} match={m} />
                 ))}
+                {upcomingMatches.length > 6 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowAllUpcoming((v) => !v)}
+                    className="text-xs font-semibold text-accent hover:underline py-1 text-left"
+                  >
+                    {showAllUpcoming ? 'Show fewer upcoming fixtures' : `Show all ${upcomingMatches.length} upcoming fixtures`}
+                  </button>
+                )}
               </div>
             )}
           </section>
@@ -573,13 +636,35 @@ export function DiscoveryPage() {
               />
             ) : (
               <div className="grid grid-cols-1 gap-2.5">
-                {completedMatches.slice(0, 4).map((m) => (
+                {(showAllCompleted ? completedMatches : completedMatches.slice(0, 6)).map((m) => (
                   <MatchCard key={m.id} match={m} />
                 ))}
+                {completedMatches.length > 6 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowAllCompleted((v) => !v)}
+                    className="text-xs font-semibold text-accent hover:underline py-1 text-left"
+                  >
+                    {showAllCompleted ? 'Show fewer completed matches' : `Show all ${completedMatches.length} completed matches`}
+                  </button>
+                )}
               </div>
             )}
           </section>
         </div>
+
+        {!hasActiveFilters && nonLiveOtherMatches.length > 0 && (
+          <section className="space-y-2.5">
+            <SectionLabel right={`${nonLiveOtherMatches.length} match${nonLiveOtherMatches.length === 1 ? '' : 'es'}`}>
+              Abandoned / Postponed / Cancelled
+            </SectionLabel>
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+              {nonLiveOtherMatches.map((m) => (
+                <MatchCard key={m.id} match={m} />
+              ))}
+            </div>
+          </section>
+        )}
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-5 pt-1">
           <section className="space-y-2.5">

@@ -5,6 +5,7 @@ import { ArrowLeft, ChevronRight } from 'lucide-react';
 import { AppShell } from '../components/layout/AppShell';
 import { apiRequest } from '../lib/api';
 import { Badge, EmptyState, ErrorBanner, LiveDot, Panel, Skeleton } from '../components/ui/Primitives';
+import { formatISTDate, formatISTDateTime } from '../lib/format';
 import type { SeriesDetail } from '../types';
 
 export function SeriesDetailPage() {
@@ -88,14 +89,22 @@ export function SeriesDetailPage() {
                       className="px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 hover:bg-elevated/45 transition-colors"
                     >
                       <div className="space-y-1 min-w-0">
-                        <div className="flex items-center gap-2">
-                          <Badge tone={m.status === 'live' ? 'accent' : 'neutral'}>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Badge tone={m.status === 'live' ? 'accent' : m.status === 'upcoming' ? 'warning' : 'neutral'}>
                             {m.status === 'live' && <LiveDot state="live" />}
                             <span>{m.status}</span>
                           </Badge>
+                          {m.sourceType === 'CRICKETDATA' && (
+                            <Badge tone="neutral">CricketData.org</Badge>
+                          )}
                           <span className="text-xs text-dim font-mono">
                             {m.matchNumber || m.format}
                           </span>
+                          {m.scheduledAt && (
+                            <span className="text-[11px] text-dim font-mono tabular-nums">
+                              {m.status === 'upcoming' ? formatISTDateTime(m.scheduledAt) : formatISTDate(m.scheduledAt)}
+                            </span>
+                          )}
                         </div>
                         <div className="text-sm font-semibold text-ink truncate">{m.title}</div>
                         <div className="text-xs text-muted truncate">{m.venue}</div>
@@ -103,7 +112,7 @@ export function SeriesDetailPage() {
                       <div className="flex items-center gap-3 shrink-0">
                         <div className="text-right font-mono text-xs tabular-nums">
                           <div className="text-accent font-bold">
-                            {m.liveScore || m.resultText || 'Scheduled'}
+                            {m.liveScore || m.resultText || m.statusText || (m.status === 'upcoming' ? 'Scheduled' : m.status)}
                           </div>
                         </div>
                         <ChevronRight className="h-4 w-4 text-dim" />

@@ -24,6 +24,19 @@ export function AdminPage() {
   const [wicketType, setWicketType] = useState<'bowled' | 'caught' | 'lbw' | 'caught behind' | 'stumped' | 'run out' | 'hit wicket'>('bowled');
   const [manualMsg, setManualMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [syncMsg, setSyncMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [fixtureTeamA, setFixtureTeamA] = useState('');
+  const [fixtureTeamAShort, setFixtureTeamAShort] = useState('');
+  const [fixtureTeamB, setFixtureTeamB] = useState('');
+  const [fixtureTeamBShort, setFixtureTeamBShort] = useState('');
+  const [fixtureVenue, setFixtureVenue] = useState('');
+  const [fixtureSeries, setFixtureSeries] = useState('Krikbuzz Live Fixtures');
+  const [fixtureFormat, setFixtureFormat] = useState<'T20' | 'ODI' | 'Test' | 'T10'>('T20');
+  const [fixtureOvers, setFixtureOvers] = useState(20);
+  const [fixtureStart, setFixtureStart] = useState(() => {
+    const d = new Date(Date.now() + 24 * 60 * 60 * 1000);
+    return d.toISOString().slice(0, 16);
+  });
+  const [fixtureMsg, setFixtureMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   const overviewQuery = useQuery({
     queryKey: ['admin-overview'],
@@ -66,7 +79,7 @@ export function AdminPage() {
   });
 
   const syncMutation = useMutation({
-    mutationFn: (scope: 'currentMatches' | 'full') =>
+    mutationFn: (scope: 'currentMatches' | 'discovery' | 'full') =>
       apiRequest<{ status: string; processed: number; reason?: string }>('/api/admin/provider/sync', {
         method: 'POST',
         body: JSON.stringify({ scope }),
@@ -84,6 +97,53 @@ export function AdminPage() {
         type: 'error',
         text: err instanceof ApiError ? err.message : 'Provider sync failed.',
       });
+    },
+  });
+
+  const createFixtureMutation = useMutation({
+    mutationFn: () =>
+      apiRequest<{ match: { id: string; title: string; status: string } }>('/api/admin/matches', {
+        method: 'POST',
+        body: JSON.stringify({
+          teamAName: fixtureTeamA.trim(),
+          teamAShort: fixtureTeamAShort.trim().toUpperCase(),
+          teamBName: fixtureTeamB.trim(),
+          teamBShort: fixtureTeamBShort.trim().toUpperCase(),
+          venue: fixtureVenue.trim() || 'Venue TBA',
+          seriesName: fixtureSeries.trim() || 'Krikbuzz Live Fixtures',
+          format: fixtureFormat,
+          oversLimit: fixtureOvers,
+          scheduledAt: new Date(`${fixtureStart}:00+05:30`).toISOString(),
+        }),
+      }),
+    onSuccess: (res) => {
+      setFixtureMsg({ type: 'success', text: `Created upcoming fixture: ${res.match.title}` });
+      setFixtureTeamA('');
+      setFixtureTeamAShort('');
+      setFixtureTeamB('');
+      setFixtureTeamBShort('');
+      setFixtureVenue('');
+      void queryClient.invalidateQueries({ queryKey: ['admin-overview'] });
+      void queryClient.invalidateQueries({ queryKey: ['matches'] });
+    },
+    onError: (err) => {
+      setFixtureMsg({ type: 'error', text: err instanceof ApiError ? err.message : 'Failed to create fixture.' });
+    },
+  });
+
+  const updateStatusMutation = useMutation({
+    mutationFn: (vars: { id: string; status: 'upcoming' | 'live' | 'completed' | 'abandoned' | 'cancelled' | 'postponed'; resultText?: string }) =>
+      apiRequest<{ match: { id: string; status: string } }>(`/api/admin/matches/${encodeURIComponent(vars.id)}/status`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status: vars.status, resultText: vars.resultText }),
+      }),
+    onSuccess: (res) => {
+      setFixtureMsg({ type: 'success', text: `Updated match ${res.match.id} → ${res.match.status}.` });
+      void queryClient.invalidateQueries({ queryKey: ['admin-overview'] });
+      void queryClient.invalidateQueries({ queryKey: ['matches'] });
+    },
+    onError: (err) => {
+      setFixtureMsg({ type: 'error', text: err instanceof ApiError ? err.message : 'Failed to update status.' });
     },
   });
 
@@ -294,6 +354,136 @@ export function AdminPage() {
                 >
                   {simMessage.text}
                 </p>
+              )}
+            </Panel>
+
+            {/* Admin-Managed Fixtures & Lifecycle */}
+            <Panel className="p-4 space-y-4">
+              <div>
+                <h2 className="text-sm font-semibold text-ink">Manage Fixtures &amp; Match Lifecycle</h2>
+                <p className="text-xs text-muted">
+                  Create upcoming fixtures (scheduled in IST), start matches, and transition statuses to completed, abandoned, cancelled, or postponed.
+                </p>
+              </div>
+              <form
+                className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  setFixtureMsg(null);
+                  createFixtureMutation.mutate();
+                }}
+              >
+                <label className="space-y-1">
+                  <span className="text-muted font-medium">Team A</span>
+                  <Input value={fixtureTeamA} onChange={(e) => setFixtureTeamA(e.target.value)} placeholder="India" required className="h-9 text-xs" />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-muted font-medium">Code A</span>
+                  <Input value={fixtureTeamAShort} onChange={(e) => setFixtureTeamAShort(e.target.value)} placeholder="IND" maxLength={6} required className="h-9 text-xs" />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-muted font-medium">Team B</span>
+                  <Input value={fixtureTeamB} onChange={(e) => setFixtureTeamB(e.target.value)} placeholder="England" required className="h-9 text-xs" />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-muted font-medium">Code B</span>
+                  <Input value={fixtureTeamBShort} onChange={(e) => setFixtureTeamBShort(e.target.value)} placeholder="ENG" maxLength={6} required className="h-9 text-xs" />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-muted font-medium">Venue</span>
+                  <Input value={fixtureVenue} onChange={(e) => setFixtureVenue(e.target.value)} placeholder="Wankhede Stadium, Mumbai" className="h-9 text-xs" />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-muted font-medium">Series</span>
+                  <Input value={fixtureSeries} onChange={(e) => setFixtureSeries(e.target.value)} className="h-9 text-xs" />
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="space-y-1">
+                    <span className="text-muted font-medium">Format</span>
+                    <select
+                      value={fixtureFormat}
+                      onChange={(e) => {
+                        const fmt = e.target.value as 'T20' | 'ODI' | 'Test' | 'T10';
+                        setFixtureFormat(fmt);
+                        setFixtureOvers(fmt === 'ODI' ? 50 : fmt === 'T10' ? 10 : fmt === 'Test' ? 90 : 20);
+                      }}
+                      className="w-full h-9 rounded-sm border border-divider bg-canvas px-2 text-ink focus:outline-none focus:border-accent"
+                    >
+                      <option value="T20">T20</option>
+                      <option value="ODI">ODI</option>
+                      <option value="Test">Test</option>
+                      <option value="T10">T10</option>
+                    </select>
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-muted font-medium">Overs</span>
+                    <Input type="number" min={1} max={90} value={fixtureOvers} onChange={(e) => setFixtureOvers(Number(e.target.value))} className="h-9 text-xs" />
+                  </label>
+                </div>
+                <label className="space-y-1">
+                  <span className="text-muted font-medium">Start Time (IST)</span>
+                  <Input type="datetime-local" value={fixtureStart} onChange={(e) => setFixtureStart(e.target.value)} required className="h-9 text-xs" />
+                </label>
+                <div className="sm:col-span-2 lg:col-span-4 flex flex-wrap items-center gap-3">
+                  <Button type="submit" variant="primary" size="sm" disabled={createFixtureMutation.isPending}>
+                    <span>{createFixtureMutation.isPending ? 'Creating...' : 'Create Upcoming Fixture'}</span>
+                  </Button>
+                  {fixtureMsg && (
+                    <span role="status" className={`text-xs ${fixtureMsg.type === 'success' ? 'text-success' : 'text-danger'}`}>
+                      {fixtureMsg.text}
+                    </span>
+                  )}
+                </div>
+              </form>
+
+              {data.matches.filter((m) => m.sourceType === 'ADMIN_MANAGED').length > 0 && (
+                <div className="border-t border-divider pt-3 space-y-2">
+                  <div className="text-[11px] uppercase tracking-wider text-muted font-semibold">Admin-Managed Matches</div>
+                  <div className="divide-y divide-divider/60 border border-divider rounded-sm">
+                    {data.matches
+                      .filter((m) => m.sourceType === 'ADMIN_MANAGED')
+                      .map((m) => (
+                        <div key={m.id} className="px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <div className="min-w-0">
+                            <span className="font-semibold text-ink">{m.title}</span>{' '}
+                            <Badge tone={m.status === 'live' ? 'accent' : m.status === 'upcoming' ? 'warning' : 'neutral'}>{m.status}</Badge>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {m.status === 'upcoming' && (
+                              <Button
+                                variant="secondary"
+                                size="sm"
+                                disabled={updateStatusMutation.isPending}
+                                onClick={() => updateStatusMutation.mutate({ id: m.id, status: 'live' })}
+                              >
+                                Start Match
+                              </Button>
+                            )}
+                            {m.status === 'live' && (
+                              <Button
+                                variant="secondary"
+                                size="sm"
+                                disabled={updateStatusMutation.isPending}
+                                onClick={() => updateStatusMutation.mutate({ id: m.id, status: 'completed', resultText: 'Match completed' })}
+                              >
+                                Complete
+                              </Button>
+                            )}
+                            {m.status !== 'abandoned' && m.status !== 'completed' && (
+                              <Button
+                                variant="secondary"
+                                size="sm"
+                                disabled={updateStatusMutation.isPending}
+                                onClick={() => updateStatusMutation.mutate({ id: m.id, status: 'abandoned', resultText: 'Match abandoned' })}
+                              >
+                                Abandon
+                              </Button>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                  </div>
+                </div>
               )}
             </Panel>
 
@@ -515,11 +705,11 @@ export function AdminPage() {
                     disabled={syncMutation.isPending || !providerQuery.data?.provider.enabled}
                     onClick={() => {
                       setSyncMsg(null);
-                      syncMutation.mutate('currentMatches');
+                      syncMutation.mutate('discovery');
                     }}
                   >
                     <RefreshCw className={`h-3.5 w-3.5 ${syncMutation.isPending ? 'animate-spin' : ''}`} />
-                    <span>Sync Current Matches (1 hit)</span>
+                    <span>Sync Live &amp; Fixtures (2 hits)</span>
                   </Button>
                 </div>
               </div>

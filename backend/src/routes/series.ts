@@ -12,7 +12,7 @@ export const seriesRouter = Router();
 
 const seriesQuerySchema = z.object({
   category: z.string().max(40).optional(),
-  status: z.enum(['upcoming', 'live', 'completed']).optional(),
+  status: z.enum(['upcoming', 'live', 'completed', 'abandoned', 'cancelled', 'postponed']).optional(),
   popular: z.enum(['true', 'false']).optional(),
   q: z.string().max(120).optional(),
 });
@@ -101,8 +101,31 @@ seriesRouter.get('/series/:id', async (req, res, next) => {
         startDate: row.startDate?.toISOString() ?? null,
         endDate: row.endDate?.toISOString() ?? null,
         lastSyncedAt: row.lastSyncedAt?.toISOString() ?? null,
-        matches: row.matches.map((m) => {
+        matches: [...row.matches]
+          .sort((a, b) => {
+            const rank = (s: string) => (s === 'live' ? 0 : s === 'upcoming' ? 1 : s === 'completed' ? 2 : 3);
+            const diff = rank(a.status) - rank(b.status);
+            if (diff !== 0) return diff;
+            if (a.status === 'upcoming') {
+              return (a.scheduledAt?.getTime() ?? Number.MAX_SAFE_INTEGER) - (b.scheduledAt?.getTime() ?? Number.MAX_SAFE_INTEGER);
+            }
+            const tA = (a.scheduledAt ?? a.completedAt ?? a.updatedAt).getTime();
+            const tB = (b.scheduledAt ?? b.completedAt ?? b.updatedAt).getTime();
+            return tB - tA;
+          })
+          .map((m) => {
           const activeInn = m.innings.find((i) => i.inningsNumber === m.currentInnings) ?? m.innings[0];
+          const meta = (m.metadata as { statusText?: string; scoreSummary?: Array<{ inningLabel: string; runs: number; wickets: number; overs: number }> } | null) ?? {};
+          const summaryScore =
+            !activeInn && meta.scoreSummary && meta.scoreSummary.length > 0
+              ? meta.scoreSummary[meta.scoreSummary.length - 1]
+              : null;
+          const sourceType =
+            m.isDemo || m.providerName === 'demo-simulator'
+              ? 'SIMULATED_DEMO'
+              : m.providerName === 'cricketdata' || m.providerName === 'cricapi'
+                ? 'CRICKETDATA'
+                : 'ADMIN_MANAGED';
           return {
             id: m.id,
             title: m.title,
@@ -110,14 +133,19 @@ seriesRouter.get('/series/:id', async (req, res, next) => {
             venue: m.venue,
             format: m.format,
             status: m.status,
+            statusText: meta.statusText ?? m.resultText ?? null,
             isDemo: m.isDemo,
+            sourceType,
+            providerAttribution: sourceType === 'CRICKETDATA' ? 'CricketData.org' : null,
             scheduledAt: m.scheduledAt?.toISOString() ?? null,
             resultText: m.resultText,
             teamA: { name: m.teamAName, short: m.teamAShort, flag: m.teamAFlag },
             teamB: { name: m.teamBName, short: m.teamBShort, flag: m.teamBFlag },
             liveScore: activeInn
               ? `${activeInn.battingTeam} ${activeInn.totalRuns}/${activeInn.wickets} (${formatOvers(activeInn.legalBalls)})`
-              : null,
+              : summaryScore
+                ? `${summaryScore.inningLabel}: ${summaryScore.runs}/${summaryScore.wickets} (${summaryScore.overs})`
+                : null,
           };
         }),
         standings: row.standings.map((st) => ({

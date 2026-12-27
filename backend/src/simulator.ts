@@ -1,8 +1,17 @@
+import dns from 'node:dns';
+import net from 'node:net';
 import { env } from './config/env.js';
+
+// Prevent Node.js 22 Happy Eyeballs dual-stack timeouts (ETIMEDOUT / ENETUNREACH) inside Docker.
+dns.setDefaultResultOrder('ipv4first');
+if (typeof net.setDefaultAutoSelectFamily === 'function') {
+  net.setDefaultAutoSelectFamily(false);
+}
 import { prisma } from './lib/prisma.js';
 import { eventBus } from './lib/pubsub.js';
 import { logger } from './lib/logger.js';
 import { simulateNextBall } from './services/simulatorCore.js';
+import { startProviderSyncScheduler } from './services/syncScheduler.js';
 
 /**
  * Dedicated Live Match Simulator Worker Process.
@@ -66,11 +75,13 @@ async function startSimulator() {
   // Trigger an immediate ball so a fresh demo always shows action quickly.
   void tick();
   const timer = setInterval(() => void tick(), intervalMs);
+  const syncScheduler = startProviderSyncScheduler();
 
   const shutdown = async (signal: string) => {
     logger.info(`Simulator received ${signal}, stopping...`);
     running = false;
     clearInterval(timer);
+    syncScheduler.stop();
     await eventBus.close();
     await prisma.$disconnect();
     process.exit(0);

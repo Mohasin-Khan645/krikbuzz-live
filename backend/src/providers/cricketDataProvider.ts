@@ -29,7 +29,8 @@ export interface ProviderMatchDTO {
   venue: string;
   format: string;
   oversLimit: number;
-  status: 'upcoming' | 'live' | 'completed';
+  status: 'upcoming' | 'live' | 'completed' | 'abandoned' | 'cancelled' | 'postponed';
+  statusText?: string;
   scheduledAt?: string;
   startedAt?: string;
   completedAt?: string;

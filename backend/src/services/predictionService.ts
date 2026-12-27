@@ -45,8 +45,13 @@ export async function submitPrediction(input: {
     throw new HttpError(404, 'Match not found');
   }
 
-  if (match.status === 'completed') {
-    throw new HttpError(409, 'Predictions are locked: this match is already completed', 'PREDICTION_LOCKED');
+  if (
+    match.status === 'completed' ||
+    match.status === 'abandoned' ||
+    match.status === 'cancelled' ||
+    match.status === 'postponed'
+  ) {
+    throw new HttpError(409, `Predictions are locked: this match is ${match.status}`, 'PREDICTION_LOCKED');
   }
 
   if (input.over < 1 || input.over > match.oversLimit) {
