@@ -20,7 +20,7 @@ services:
     runtime: docker
     dockerfilePath: ./backend/Dockerfile
     dockerContext: ./backend
-    plan: free
+    plan: starter
     healthCheckPath: /api/health
     preDeployCommand: "./node_modules/.bin/prisma migrate deploy && ./node_modules/.bin/tsx prisma/seed.ts"
     envVars:
@@ -114,6 +114,18 @@ services:
         sync: false
       - key: GEMINI_MODEL
         value: gemini-3.5-flash-lite
+      - key: CRICKET_DATA_PROVIDER
+        value: cricketdata
+      - key: CRICKETDATA_API_KEY
+        sync: false
+      - key: CRICKET_DATA_BASE_URL
+        value: https://api.cricapi.com/v1
+      - key: CRICKETDATA_DAILY_HARD_LIMIT
+        value: 80
+      - key: CRICKET_SYNC_ENABLED
+        value: "true"
+      - key: CRICKET_SYNC_INTERVAL_MS
+        value: 3600000
 
   - type: web
     name: krikbuzz-web

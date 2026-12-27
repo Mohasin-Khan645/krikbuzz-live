@@ -64,18 +64,24 @@ async function main() {
     },
   });
 
-  // 2. Sample fan account
-  const fanHash = await bcrypt.hash('FanPass!2026', 12);
-  await prisma.user.upsert({
-    where: { email: 'fan@krikbuzz.live' },
-    update: {},
-    create: {
-      name: 'Rohan Mehta',
-      email: 'fan@krikbuzz.live',
-      passwordHash: fanHash,
-      role: Role.fan,
-    },
-  });
+  // 2. Sample fan account (development/testing only — never seeded in production unless explicitly opted in)
+  const shouldSeedSampleFan =
+    process.env.NODE_ENV !== 'production' || process.env.SEED_SAMPLE_FAN === 'true';
+  if (shouldSeedSampleFan) {
+    const fanHash = await bcrypt.hash('FanPass!2026', 12);
+    await prisma.user.upsert({
+      where: { email: 'fan@krikbuzz.live' },
+      update: {},
+      create: {
+        name: 'Rohan Mehta',
+        email: 'fan@krikbuzz.live',
+        passwordHash: fanHash,
+        role: Role.fan,
+      },
+    });
+  } else {
+    console.log('Skipping sample fan account seed in production.');
+  }
 
   // 3. Seed normalized Teams and Demo Series (idempotent, never invents fake live matches)
   const demoSeries = await prisma.series.upsert({

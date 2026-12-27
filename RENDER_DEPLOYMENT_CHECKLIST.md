@@ -7,7 +7,9 @@
 
 ## 1. Complete Render Environment Variable Checklist
 
-### `krikbuzz-api` (Docker Web Service — Port `4000`, Health Check `/api/health`)
+### `krikbuzz-api` (Docker Web Service — Plan: `starter`, Port `4000`, Health Check `/api/health`)
+
+> **Why `starter` is required:** Render's `free` web tier does not run `preDeployCommand` and spins down after idle periods, disconnecting persistent WebSocket clients. Use `starter` (or higher) for reliable migrations and always-on `/ws` connections.
 
 | Variable | Required | Secret | Purpose | Source |
 |---|---|---|---|---|
@@ -40,7 +42,14 @@
 | `CRICKETDATA_DAILY_HARD_LIMIT` | Optional | No | Redis daily hard quota cap | `render.yaml` (`80`) |
 
 ### `krikbuzz-simulator` (Docker Worker — `numInstances: 1`)
-Receives `NODE_ENV`, `DATABASE_URL`, `REDIS_URL`, `DEMO_MATCH_ID`, `SIMULATOR_INTERVAL_MS`, `SIMULATOR_ENABLED="true"`, `GEMINI_API_KEY` (sync: false), `GEMINI_MODEL` (`gemini-3.5-flash-lite`). Demo match never calls Gemini (`deterministic-demo`).
+Runs both the simulated demo match worker (never calls Gemini; uses `deterministic-demo`) and the scheduled CricketData.org discovery sync worker (`syncDiscoveryMatches()`).
+
+Receives:
+- Core: `NODE_ENV`, `DATABASE_URL`, `REDIS_URL`, `DEMO_MATCH_ID`, `SIMULATOR_INTERVAL_MS`, `SIMULATOR_ENABLED="true"`
+- AI (optional parity): `GEMINI_API_KEY` (`sync: false`), `GEMINI_MODEL` (`gemini-3.5-flash-lite`)
+- CricketData discovery sync (matches `krikbuzz-api`): `CRICKET_DATA_PROVIDER` (`cricketdata`), `CRICKETDATA_API_KEY` (`sync: false`, set in Render Dashboard), `CRICKET_DATA_BASE_URL` (`https://api.cricapi.com/v1`), `CRICKETDATA_DAILY_HARD_LIMIT` (`80`), `CRICKET_SYNC_ENABLED` (`"true"`), `CRICKET_SYNC_INTERVAL_MS` (`3600000` — 1 hr, max 48 hits/day under the 80 hard limit)
+
+Keep `numInstances: 1` so neither ball deliveries nor scheduled provider syncs duplicate.
 
 ### `krikbuzz-web` (Static Site — `frontend/dist`)
 
@@ -68,9 +77,12 @@ pg_dump "$env:DATABASE_URL" --format=custom --file="krikbuzz_prod_$(Get-Date -Fo
 ./node_modules/.bin/prisma migrate deploy && ./node_modules/.bin/tsx prisma/seed.ts
 ```
 
-Migrations included (both additive/safe):
+Migrations included (in execution order — all additive/safe):
 1. `backend/prisma/migrations/20261226000000_init/migration.sql`
 2. `backend/prisma/migrations/20261227000000_add_ai_conversations/migration.sql`
+3. `backend/prisma/migrations/20261227120000_add_non_live_match_statuses/migration.sql`
+
+> **Production seed restriction:** When `NODE_ENV=production`, `prisma/seed.ts` **skips creating the hardcoded sample fan account** (`fan@krikbuzz.live`). It only seeds the admin account (using `ADMIN_EMAIL` / `ADMIN_PASSWORD` from Render env vars, never updating existing real users) and the idempotent demo/team baseline. Set `SEED_SAMPLE_FAN=true` only in non-production environments if sample fan seeding is explicitly needed.
 
 ---
 
