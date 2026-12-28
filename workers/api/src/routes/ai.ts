@@ -181,81 +181,122 @@ aiRouter.delete('/ai/conversations/:id', requireAuth, async (c) => {
   return c.json({ deleted: true, id });
 });
 
-async function resolveConversationAndHistory(
+async function loadConversationAndHistory(
   env: AppEnv['Bindings'],
   params: {
     userId?: string;
     conversationId?: string;
-    matchId?: string;
-    message: string;
     clientHistory?: ConversationTurn[];
   }
-): Promise<{ conversationId: string | null; history: ConversationTurn[] }> {
-  if (!params.userId) {
+): Promise<{ existingConversationId: string | null; history: ConversationTurn[] }> {
+  if (!params.userId || !params.conversationId) {
     return {
-      conversationId: null,
+      existingConversationId: null,
       history: (params.clientHistory ?? []).slice(-MAX_HISTORY_TURNS),
     };
   }
 
   const db = createDb(env.DB);
-  if (params.conversationId) {
-    const existing = (
-      await db
-        .select({ id: aiConversations.id, userId: aiConversations.userId })
-        .from(aiConversations)
-        .where(eq(aiConversations.id, params.conversationId))
-        .limit(1)
-    )[0];
-    if (!existing || existing.userId !== params.userId) {
-      throw new HttpError(404, 'Conversation not found');
-    }
-    const dbMessages = await db
-      .select({ role: aiMessages.role, content: aiMessages.content })
-      .from(aiMessages)
-      .where(eq(aiMessages.conversationId, params.conversationId))
-      .orderBy(desc(aiMessages.createdAt))
-      .limit(MAX_HISTORY_TURNS);
-    return {
-      conversationId: params.conversationId,
-      history: dbMessages.reverse().map((m) => ({
-        role: m.role === 'assistant' ? 'assistant' : 'user',
-        content: m.content,
-      })),
-    };
+  const existing = (
+    await db
+      .select({ id: aiConversations.id, userId: aiConversations.userId })
+      .from(aiConversations)
+      .where(eq(aiConversations.id, params.conversationId))
+      .limit(1)
+  )[0];
+  if (!existing || existing.userId !== params.userId) {
+    throw new HttpError(404, 'Conversation not found');
   }
 
-  const id = generateId();
-  const now = nowIso();
-  await env.DB.prepare(
-    `INSERT INTO ai_conversations (id, user_id, title, match_id, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?)`
-  )
-    .bind(id, params.userId, deriveTitle(params.message), params.matchId ?? null, now, now)
-    .run();
-  return { conversationId: id, history: [] };
+  const dbMessages = await db
+    .select({ role: aiMessages.role, content: aiMessages.content })
+    .from(aiMessages)
+    .where(eq(aiMessages.conversationId, params.conversationId))
+    .orderBy(desc(aiMessages.createdAt))
+    .limit(MAX_HISTORY_TURNS);
+
+  return {
+    existingConversationId: params.conversationId,
+    history: dbMessages.reverse().map((m) => ({
+      role: m.role === 'assistant' ? 'assistant' : 'user',
+      content: m.content,
+    })),
+  };
+}
+
+/**
+ * Atomically persists a completed user/assistant exchange inside one D1 batch.
+ * Never writes an orphaned user message when Gemini fails with 429/502/503/504
+ * or when an SSE stream aborts, preserving strictly alternating conversation history.
+ */
+async function persistCompletedTurn(
+  env: AppEnv['Bindings'],
+  params: {
+    userId?: string;
+    existingConversationId: string | null;
+    matchId?: string;
+    userMessage: string;
+    userMessageAt: string;
+    result: Awaited<ReturnType<typeof askCricketAI>>;
+  }
+): Promise<string | null> {
+  if (!params.userId) return null;
+
+  const isNew = !params.existingConversationId;
+  const conversationId = params.existingConversationId ?? generateId();
+  const assistantMs = Math.max(Date.now(), Date.parse(params.userMessageAt) + 1);
+  const assistantAt = new Date(assistantMs).toISOString();
+
+  const stmts: D1PreparedStatement[] = [];
+  if (isNew) {
+    stmts.push(
+      env.DB.prepare(
+        `INSERT INTO ai_conversations (id, user_id, title, match_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)`
+      ).bind(conversationId, params.userId, deriveTitle(params.userMessage), params.matchId ?? null, params.userMessageAt, assistantAt)
+    );
+  } else {
+    stmts.push(
+      env.DB.prepare(`UPDATE ai_conversations SET updated_at = ? WHERE id = ?`).bind(assistantAt, conversationId)
+    );
+  }
+
+  stmts.push(
+    env.DB.prepare(
+      `INSERT INTO ai_messages (id, conversation_id, role, content, created_at)
+       VALUES (?, ?, 'user', ?, ?)`
+    ).bind(generateId(), conversationId, params.userMessage, params.userMessageAt),
+    env.DB.prepare(
+      `INSERT INTO ai_messages (
+         id, conversation_id, role, content, citations, tools_used, provider, grounding_status, as_of_seq, created_at
+       ) VALUES (?, ?, 'assistant', ?, ?, ?, ?, ?, ?, ?)`
+    ).bind(
+      generateId(),
+      conversationId,
+      params.result.answer,
+      JSON.stringify(params.result.citations),
+      JSON.stringify(params.result.toolsUsed),
+      params.result.provider,
+      params.result.groundingStatus,
+      params.result.asOfSeq ?? null,
+      assistantAt
+    )
+  );
+
+  await env.DB.batch(stmts);
+  return conversationId;
 }
 
 aiRouter.post('/ai/chat', optionalAuth, aiRateLimit, async (c) => {
   const input = aiChatSchema.parse(await parseJsonBody(c.req.raw));
   const user = c.get('user');
-  const { conversationId, history } = await resolveConversationAndHistory(c.env, {
+  const { existingConversationId, history } = await loadConversationAndHistory(c.env, {
     userId: user?.id,
     conversationId: input.conversationId,
-    matchId: input.matchId,
-    message: input.message,
     clientHistory: input.history,
   });
 
-  if (conversationId) {
-    await c.env.DB.prepare(
-      `INSERT INTO ai_messages (id, conversation_id, role, content, created_at)
-       VALUES (?, ?, 'user', ?, ?)`
-    )
-      .bind(generateId(), conversationId, input.message, nowIso())
-      .run();
-  }
-
+  const userMessageAt = nowIso();
   const result = await askCricketAI(c.env, {
     prompt: input.message,
     history,
@@ -277,33 +318,20 @@ aiRouter.post('/ai/chat', optionalAuth, aiRateLimit, async (c) => {
         error: result.error || result.answer,
         groundingStatus: result.groundingStatus,
         errorCode: result.errorCode,
-        conversationId,
+        conversationId: existingConversationId,
       },
       status
     );
   }
 
-  if (conversationId) {
-    const now = nowIso();
-    await c.env.DB.batch([
-      c.env.DB.prepare(
-        `INSERT INTO ai_messages (
-           id, conversation_id, role, content, citations, tools_used, provider, grounding_status, as_of_seq, created_at
-         ) VALUES (?, ?, 'assistant', ?, ?, ?, ?, ?, ?, ?)`
-      ).bind(
-        generateId(),
-        conversationId,
-        result.answer,
-        JSON.stringify(result.citations),
-        JSON.stringify(result.toolsUsed),
-        result.provider,
-        result.groundingStatus,
-        result.asOfSeq ?? null,
-        now
-      ),
-      c.env.DB.prepare(`UPDATE ai_conversations SET updated_at = ? WHERE id = ?`).bind(now, conversationId),
-    ]);
-  }
+  const conversationId = await persistCompletedTurn(c.env, {
+    userId: user?.id,
+    existingConversationId,
+    matchId: input.matchId,
+    userMessage: input.message,
+    userMessageAt,
+    result,
+  });
 
   return c.json({
     answer: result.answer,
@@ -321,23 +349,13 @@ aiRouter.post('/ai/chat', optionalAuth, aiRateLimit, async (c) => {
 aiRouter.post('/ai/chat/stream', optionalAuth, aiRateLimit, async (c) => {
   const input = aiChatSchema.parse(await parseJsonBody(c.req.raw));
   const user = c.get('user');
-  const { conversationId, history } = await resolveConversationAndHistory(c.env, {
+  const { existingConversationId, history } = await loadConversationAndHistory(c.env, {
     userId: user?.id,
     conversationId: input.conversationId,
-    matchId: input.matchId,
-    message: input.message,
     clientHistory: input.history,
   });
 
-  if (conversationId) {
-    await c.env.DB.prepare(
-      `INSERT INTO ai_messages (id, conversation_id, role, content, created_at)
-       VALUES (?, ?, 'user', ?, ?)`
-    )
-      .bind(generateId(), conversationId, input.message, nowIso())
-      .run();
-  }
-
+  const userMessageAt = nowIso();
   const encoder = new TextEncoder();
   const stream = new ReadableStream({
     async start(controller) {
@@ -346,7 +364,7 @@ aiRouter.post('/ai/chat/stream', optionalAuth, aiRateLimit, async (c) => {
       };
 
       try {
-        writeEvent('meta', { conversationId });
+        writeEvent('meta', { conversationId: existingConversationId });
 
         const result = await askCricketAI(c.env, {
           prompt: input.message,
@@ -363,33 +381,20 @@ aiRouter.post('/ai/chat/stream', optionalAuth, aiRateLimit, async (c) => {
             error: result.error || result.answer,
             groundingStatus: result.groundingStatus,
             errorCode: result.errorCode,
-            conversationId,
+            conversationId: existingConversationId,
           });
           controller.close();
           return;
         }
 
-        if (conversationId) {
-          const now = nowIso();
-          await c.env.DB.batch([
-            c.env.DB.prepare(
-              `INSERT INTO ai_messages (
-                 id, conversation_id, role, content, citations, tools_used, provider, grounding_status, as_of_seq, created_at
-               ) VALUES (?, ?, 'assistant', ?, ?, ?, ?, ?, ?, ?)`
-            ).bind(
-              generateId(),
-              conversationId,
-              result.answer,
-              JSON.stringify(result.citations),
-              JSON.stringify(result.toolsUsed),
-              result.provider,
-              result.groundingStatus,
-              result.asOfSeq ?? null,
-              now
-            ),
-            c.env.DB.prepare(`UPDATE ai_conversations SET updated_at = ? WHERE id = ?`).bind(now, conversationId),
-          ]);
-        }
+        const conversationId = await persistCompletedTurn(c.env, {
+          userId: user?.id,
+          existingConversationId,
+          matchId: input.matchId,
+          userMessage: input.message,
+          userMessageAt,
+          result,
+        });
 
         writeEvent('done', {
           answer: result.answer,
@@ -403,7 +408,7 @@ aiRouter.post('/ai/chat/stream', optionalAuth, aiRateLimit, async (c) => {
           conversationId,
         });
       } catch {
-        writeEvent('error', { error: 'Stream interrupted' });
+        writeEvent('error', { error: 'Stream interrupted', conversationId: existingConversationId });
       } finally {
         controller.close();
       }

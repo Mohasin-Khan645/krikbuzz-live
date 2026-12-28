@@ -484,6 +484,7 @@ export async function askCricketAI(
   const trimmedHistory = (params.history ?? []).slice(-12);
   const intentPlan = classifyCricketIntent(params.prompt, {
     hasActiveMatchId: Boolean(params.matchId),
+    hasHistoryDb: Boolean(env.HISTORY_DB),
   });
   const emitMetrics = (cacheHit: boolean) => {
     params.onMetrics?.({
@@ -593,7 +594,7 @@ export async function askCricketAI(
       !cfg.searchGroundingEnabled || Boolean(telemetry && telemetry.searchGroundingCooldownSeconds > 0);
 
     // Fast honest response for historical-only questions when external grounding is unavailable
-    if (intentPlan.intent === 'historical_records' && groundingCoolingDown) {
+    if (intentPlan.intent === 'historical_records' && intentPlan.allowedTools.length === 0 && groundingCoolingDown) {
       const result: CricketAIResult = {
         answer: intentPlan.missingDataGuidance,
         citations: [],

@@ -11,7 +11,7 @@ export interface VerifiedWsAuth {
 
 export interface RejectedWsAuth {
   ok: false;
-  status: 401 | 403;
+  status: 401 | 403 | 503;
   error: string;
 }
 
@@ -93,11 +93,16 @@ export async function verifyOptionalWsAuth(
 
     const jti = typeof payload.jti === 'string' ? payload.jti : undefined;
     if (jti) {
-      const revoked = await env.DB.prepare(
-        `SELECT expires_at FROM revoked_tokens WHERE jti = ? LIMIT 1`
-      )
-        .bind(jti)
-        .first<{ expires_at: string }>();
+      let revoked: { expires_at: string } | null = null;
+      try {
+        revoked = await env.DB.prepare(
+          `SELECT expires_at FROM revoked_tokens WHERE jti = ? LIMIT 1`
+        )
+          .bind(jti)
+          .first<{ expires_at: string }>();
+      } catch {
+        return { ok: false, status: 503, error: 'Authentication verification temporarily unavailable' };
+      }
 
       if (revoked && Date.parse(revoked.expires_at) > Date.now()) {
         return { ok: false, status: 401, error: 'Token has been revoked' };

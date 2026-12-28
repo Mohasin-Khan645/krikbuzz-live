@@ -97,6 +97,12 @@ export function useMatchSocket(matchId?: string | null) {
             return;
           }
 
+          if (msg.type === 'match_status') {
+            void queryClient.invalidateQueries({ queryKey: ['match', matchId] });
+            void queryClient.invalidateQueries({ queryKey: ['matches'] });
+            return;
+          }
+
           if (msg.type === 'replay_complete' && typeof msg.recoveredCount === 'number' && msg.recoveredCount > 0) {
             st.markRecovered(msg.recoveredCount);
             void queryClient.invalidateQueries({ queryKey: ['match', matchId] });

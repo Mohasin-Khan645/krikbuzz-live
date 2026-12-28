@@ -3,7 +3,19 @@
 **Full-Stack Real-Time Cricket Match Centre & Grounded Cricket AI**  
 Cloudflare Workers Production Architecture · Legacy Express + PostgreSQL + Render Rollback Stack
 
-Krikbuzz Live is a real-time cricket discovery platform and live match centre featuring multi-match discovery, gap-free WebSocket replay, server-locked over predictions, a live leaderboard, rate-limited AI-moderated fan chat, asynchronous AI ball commentary, and a dedicated Gemini-powered Cricket AI assistant backed by 13 read-only database retrieval tools.
+Krikbuzz Live is a real-time cricket discovery platform and live match centre featuring multi-match discovery, gap-free WebSocket replay, server-locked over predictions, a live leaderboard, rate-limited AI-moderated fan chat, asynchronous AI ball commentary, a Gemini-powered Cricket AI assistant (13 live D1 retrieval tools + 4 locally implemented historical Cricsheet tools), and a read-only Historical Cricket Archive UI (implemented locally; **not yet bound or live in production**).
+
+---
+
+## Deployment Status Overview
+
+| Capability | Status | Details |
+| --- | --- | --- |
+| **Live Match Centre, Auth, Predictions, Chat, Admin** | Deployed & Active | Running on Cloudflare Free Tier (`krikbuzz-live-web-prod` + `krikbuzz-live-api-prod` + `krikbuzz-db-production`) with Stages O + P |
+| **CricketData.org Sync (Manual Only)** | Deployed & Active | `CRICKET_SYNC_ENABLED="false"`, `CRICKETDATA_DAILY_HARD_LIMIT="80"` (Cron declared hourly, skipped unless enabled) |
+| **Historical Cricket Archive (API, AI Tools, UI)** | Implemented Locally (Pending Deploy) | 5-table `hist_*` schema, Cricsheet ETL (`2001-12-19`–`2026-12-21`), 9 `/api/history/*` routes, `/history` + `/history/players/:id` UI, 4 AI tools gated on `HISTORY_DB` |
+| **Remote Historical D1 (`krikbuzz-history-db`)** | Incomplete (Not Bound) | Provisioned separately on Free Plan; batches `1–10` imported (`hist_players: 14,137`, `hist_career_stats: 4,000`, remaining 3 tables empty). Intentionally **unbound** from Workers |
+| **Latest Pre-Release Fixes** | Implemented Locally (Pending Deploy) | `wsClient.ts` `match_status` query invalidation, fail-closed JWT revocation (`503`), atomic AI failed-turn persistence, unused self-dependency removal, `theme.test.mjs` cwd fix |
 
 ---
 
@@ -25,12 +37,13 @@ Krikbuzz Live is a real-time cricket discovery platform and live match centre fe
 
 - **Match Discovery Homepage (`/`)**: Separates real `CRICKETDATA` / `ADMIN_MANAGED` matches into Live, Upcoming, Completed, and Series/Tournaments with search, team, series, status, category, and IST date filters. Simulated demo matches are cleanly excluded from public live discovery and accessible directly at `/match/demo`.
 - **Live Match Centre (`/match/:id`)**: Prominent scoreboard, crease ledger, recent overs, ball-by-ball commentary timeline, full scorecard, fall of wickets, and partnerships. Provider matches without ball-by-ball feeds (`bbbEnabled: false`) display neutral summary-score messaging rather than simulated ball copy.
-- **Zero-Loss Real-Time Updates (`/ws`)**: Deterministic per-match Durable Object rooms (`MatchRoomDO`) using the Cloudflare WebSocket Hibernation API with monotonic sequence numbers, idempotent deduplication, reconnect replay (`?since=<SEQ>&sinceEventId=<ID>`), and presence counts.
+- **Zero-Loss Real-Time Updates (`/ws`)**: Deterministic per-match Durable Object rooms (`MatchRoomDO`) using the Cloudflare WebSocket Hibernation API with monotonic sequence numbers, idempotent deduplication, reconnect replay (`?since=<SEQ>&sinceEventId=<ID>`), live `match_status` invalidation *(implemented locally)*, and presence counts.
 - **Over Predictions & Leaderboard**: Server-locked run-bucket predictions (`0-5`, `6-10`, `11+`) scored automatically on over completion (`10` exact / `3` adjacent / `0` miss) with duplicate prevention (`409`).
 - **Moderated Fan Chat**: Rate-limited (`5 / 10s / user`) with layered moderation — Layer 1 deterministic XSS/script/profanity filter (`422`), Layer 2 optional Gemini classifier — so legitimate messages are never dropped due to AI quota limits.
 - **Krikbuzz Cricket AI (`/ai` & `/match/:id/ask`)**: Direct Gemini REST integration (`x-goog-api-key` header) with deterministic 8-category intent routing, scoped tool declarations, in-flight deduplication, parallel execution, safe non-live caching, SSE streaming (`meta`, `tool`, `delta`, `done`, `error`), private owner-scoped conversation history, and isolated Google Search Grounding.
 - **Admin Console (`/admin`)**: Server-enforced RBAC for fixture creation, status transitions, manual ball-by-ball scoring (optimistic concurrency via `expectedSeq`), AI/provider telemetry, and manual CricketData.org sync.
-- **Visual Identity**: Midnight Navy (default) and Clean White themes with instant `localStorage`-persisted switching, Barlow Condensed / Inter / IBM Plex Mono typography, and zero horizontal overflow on mobile (`360px`–`430px`+).
+- **Historical Cricket Archive (`/history` & `/history/players/:id` — *implemented locally, not live in production*)**: Lazy-loaded read-only archive covering **Cricsheet** matches (`2001-12-19` to `2026-12-21`, `ODC-By 1.0`; pre-2001 Tests and pre-2002 ODIs excluded) with player directory, career & season stats, batting/bowling leaderboards, historical records, head-to-head comparison, and honest incomplete/503 states when `HISTORY_DB` is unbound or partially imported.
+- **Visual Identity**: Midnight Navy (default) and Clean White themes with instant `localStorage`-persisted switching, Barlow Condensed / Inter / IBM Plex Mono typography, accessible mobile `More navigation` menu, and zero horizontal overflow on mobile (`360px`–`430px`+).
 
 ---
 
@@ -90,28 +103,30 @@ The original Express + TypeScript + native `ws` + Prisma + PostgreSQL + Redis + 
 krikbuzz-live/
 ├── frontend/                   # Shared React + Vite + TS SPA
 │   ├── src/
-│   │   ├── components/         # UI primitives, match, chat, AI (CricketAiChat, MarkdownContent), predictions, layout
+│   │   ├── components/         # UI primitives, match, chat, history, AI (CricketAiChat, MarkdownContent), predictions, layout
 │   │   ├── hooks/              # Match detail & WebSocket hooks
-│   │   ├── lib/                # config.ts (API/WS URLs), api.ts, wsClient.ts, format.ts
-│   │   ├── pages/              # Discovery, Series, MatchCentre, Scorecard, Commentary, Predictions, Leaderboard, Chat, Ask AI, Auth, Profile, Admin
+│   │   ├── lib/                # config.ts, api.ts, historyApi.ts, wsClient.ts, format.ts
+│   │   ├── pages/              # Discovery, Series, MatchCentre, Scorecard, Commentary, Predictions, Leaderboard, Chat, Ask AI, History (lazy), Auth, Profile, Admin
 │   │   ├── stores/             # authStore, matchStore, themeStore
 │   │   └── types/              # Shared TypeScript contracts
-│   └── tests/                  # Frontend unit tests (Markdown sanitization, theme store)
+│   └── tests/                  # Frontend unit tests (history, markdown sanitization, theme store)
 ├── workers/
 │   ├── api/                    # Cloudflare Hono API Worker (krikbuzz-live-api-*)
-│   │   ├── migrations/         # 0001_init.sql .. 0004_add_revoked_tokens.sql
-│   │   ├── scripts/            # export-pg-to-d1.mjs, verify-d1-integrity.mjs, seed-d1.mjs
+│   │   ├── migrations/         # 0001_init.sql .. 0004_add_revoked_tokens.sql (17 operational tables)
+│   │   ├── history-migrations/ # 0001_history_init.sql (5 isolated hist_* tables)
+│   │   ├── scripts/            # export-pg-to-d1.mjs, verify-d1-integrity.mjs, seed-d1.mjs, cricsheet-etl.mjs, history-batcher.mjs
 │   │   ├── src/
-│   │   │   ├── db/             # Drizzle D1 schema (17 tables) & client helper
+│   │   │   ├── db/             # Drizzle D1 schema (17 tables) + historySchema.ts (5 hist_* tables)
 │   │   │   ├── durable-objects/# MatchRoomDO.ts, CoordinatorDO.ts
-│   │   │   ├── middleware/     # auth.ts (RBAC + revocation), rateLimit.ts
+│   │   │   ├── middleware/     # auth.ts (RBAC + fail-closed revocation), rateLimit.ts
 │   │   │   ├── providers/      # cricketDataProvider.ts, cricketDataOrgProvider.ts, index.ts
-│   │   │   ├── routes/         # health, auth, matches, series, predictions, chat, ask, ai, admin
+│   │   │   ├── repositories/   # historyRepository.ts (parameterized read-only SQL)
+│   │   │   ├── routes/         # health, auth, matches, series, predictions, chat, ask, ai, admin, history
 │   │   │   ├── services/       # aiIntentRouter, aiService, cricketEngine, cricketTools, deliveryService, matchService, matchStatus, predictionService, queueConsumer, storageService, syncService
-│   │   │   ├── types/          # Env, Hono, auth, realtime types
+│   │   │   ├── types/          # Env (optional HISTORY_DB), Hono, auth, realtime types
 │   │   │   └── utils/          # cache, coordinator, http, jwt, password, realtime, turnstile, wsSecurity
-│   │   ├── tests/              # schema-parity, durable-objects, stage-d, stage-e, stage-f-e2e, stage-o, stage-p
-│   │   └── wrangler.toml       # Separate development / staging / production configs
+│   │   ├── tests/              # schema-parity, durable-objects, stage-d/e/f/o/p, history-etl/batcher/api
+│   │   └── wrangler.toml       # Separate development / staging / production configs (HISTORY_DB unbound)
 │   └── web/
 │       └── wrangler.toml       # Cloudflare Workers Static Assets SPA config
 ├── backend/                    # Untouched Express + Prisma + PG + Redis + Simulator stack
@@ -134,6 +149,13 @@ All 17 tables are maintained identically across Prisma (`backend/prisma/schema.p
 - `0002_add_ai_conversations.sql` — Private AI conversations & messages.
 - `0003_add_non_live_match_statuses.sql` — Safe zero-drop parity marker (`abandoned`, `cancelled`, `postponed`).
 - `0004_add_revoked_tokens.sql` — Durable JWT revocation (`jti`, `expires_at`).
+
+### Isolated Historical Database (5 `hist_*` Tables — *Local Complete, Remote Incomplete*)
+Separate from the 17-table live database so bulk historical data never impacts live scoring or exceeds D1 write limits (`workers/api/history-migrations/0001_history_init.sql`, `workers/api/src/db/historySchema.ts`):
+- `hist_players`, `hist_career_stats`, `hist_season_stats`, `hist_competition_records`, `hist_metadata`
+- Offline ETL (`cricsheet-etl.mjs`) normalizes international `T20` + `IT20` into `T20I` while keeping domestic `T20`, `IPL`, gender, `ODM`, and `MDM` distinct.
+- Local reference dataset (`138,795` rows across `23,661` matches; `30.36 MB` SQLite) and 73 D1-safe multi-row SQL batches (`history-batcher.mjs`) remain **outside Git**.
+- **Attribution:** Cricsheet (`https://cricsheet.org`), **ODC-By 1.0**, coverage `2001-12-19` to `2026-12-21` (pre-2001 Tests and pre-2002 ODIs excluded).
 
 **Key SQLite/D1 adaptations:**
 - `SELECT ... FOR UPDATE` replaced by single-threaded per-match `MatchRoomDO` sequencing + D1 `UNIQUE(match_id, seq)`.
@@ -177,7 +199,9 @@ Implemented in `workers/api/src/providers/cricketDataOrgProvider.ts` and `worker
 | `match_results` | `searchMatches`, `getMatchDetails`, `getMatchScorecard` (or `getSeriesDetails`) | `2` | No | `20 s` |
 | `ambiguous_insufficient` | None (`[]`) | `1` | No | `0 s` |
 
-- **13 Read-Only D1 Retrieval Tools (`workers/api/src/services/cricketTools.ts`):** `searchMatches`, `getMatchDetails`, `getLiveScore`, `getMatchScorecard`, `getPlayerProfile`, `getPlayerCareerStats`, `comparePlayers`, `getSeriesDetails`, `getTournamentStandings`, `getTopRunScorers`, `getTopWicketTakers`, `getTeamStatistics`, `getRecentCommentary`.
+- **13 Live Read-Only D1 Retrieval Tools (`workers/api/src/services/cricketTools.ts`):** `searchMatches`, `getMatchDetails`, `getLiveScore`, `getMatchScorecard`, `getPlayerProfile`, `getPlayerCareerStats`, `comparePlayers`, `getSeriesDetails`, `getTournamentStandings`, `getTopRunScorers`, `getTopWicketTakers`, `getTeamStatistics`, `getRecentCommentary`.
+- **4 Historical Read-Only Tools (*active only when `HISTORY_DB` is bound — currently local only*):** `getHistoricalPlayerStats`, `getHistoricalSeasonStats`, `getHistoricalRecords`, `compareHistoricalPlayers`. Live and historical datasets remain strictly separated.
+- **Failed-turn safety *(implemented locally)*:** `/api/ai/chat` and `/api/ai/chat/stream` commit `(user, assistant)` pairs atomically in one `db.batch()` only on completed turns, so Gemini `429`/`502`/`503`/`504` errors or stream failures never leave orphaned user messages or empty ghost conversations.
 - **Stage P Optimizations:**
   - **87% smaller tool schemas:** `5,490 B` (all 13 tools) → **`718 B` average**.
   - **In-flight `Promise` deduplication:** Prevents duplicate D1 queries even inside concurrent `Promise.all()` batches.
@@ -186,7 +210,7 @@ Implemented in `workers/api/src/providers/cricketDataOrgProvider.ts` and `worker
 
 ---
 
-## API & WebSocket Reference (36 HTTP Routes + `/ws`)
+## API & WebSocket Reference (36 Core + 9 Local Historical Routes + `/ws`)
 
 | Area | Endpoint | Method | Auth |
 | --- | --- | --- | --- |
@@ -207,9 +231,10 @@ Implemented in `workers/api/src/providers/cricketDataOrgProvider.ts` and `worker
 | **Cricket AI** | `/api/ai/chat`, `/api/ai/chat/stream` | `POST` | Optional Bearer (`15/60s`, SSE) |
 | **Admin** | `/api/admin/overview`, `/api/admin/ai`, `/api/admin/provider` | `GET` | Admin |
 | **Admin** | `/api/admin/matches`, `/api/admin/matches/:id/status`, `/api/admin/matches/:id/deliveries`, `/api/admin/provider/sync` | `POST`, `PATCH` | Admin |
+| **History *(local / `503` if unbound)*** | `/api/history/status`, `/api/history/players`, `/api/history/players/:id`, `/api/history/players/:id/career`, `/api/history/players/:id/seasons`, `/api/history/records`, `/api/history/leaderboards/batting`, `/api/history/leaderboards/bowling`, `/api/history/compare` | `GET` | Public |
 | **Realtime** | `/ws?matchId=<id>&since=<SEQ>` | `WS` | Optional JWT + CSWSH Origin check (`403`) |
 
-**Security Controls:** Exact `CORS_ORIGIN` allowlist (no wildcard in staging/production), `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, `/internal/*` blocked (`404`), `1 MB` JSON body cap (`413`), malformed JSON (`400`), `>=32`-char non-placeholder `JWT_SECRET` enforced on **both** HTTP and WebSocket auth when `REQUIRE_PRODUCTION_SECRETS="true"`, and optional Cloudflare Turnstile support.
+**Security Controls:** Exact `CORS_ORIGIN` allowlist (no wildcard in staging/production), `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, `/internal/*` blocked (`404`), `1 MB` JSON body cap (`413`), malformed JSON (`400`), `>=32`-char non-placeholder `JWT_SECRET` enforced on **both** HTTP and WebSocket auth when `REQUIRE_PRODUCTION_SECRETS="true"`, **fail-closed `503` on JWT revocation D1 failure *(implemented locally)***, `404` owner-only IDOR masking on `/api/ai/conversations/:id`, parameterized SQL/Drizzle throughout, and optional Cloudflare Turnstile support.
 
 ---
 
@@ -278,23 +303,25 @@ npm --prefix workers/api run verify:d1       # Local empty SQLite migration & FK
 node --test frontend/tests/*.test.mjs        # Markdown XSS sanitization & theme store
 ```
 
-### Verified Local Results (Current Working Tree — Stages O & P)
+### Verified Local Results (Current Working Tree)
 | Suite | Result | Key Metrics / Notes |
 | --- | --- | --- |
 | `workers/api` `typecheck` | **PASS** | `0` errors |
 | `verify:d1` & `test:schema` | **PASS (`3/3`)** | 17 tables, 4 migrations, `0` FK violations, `0` duplicate ball seqs |
 | `test:do` | **PASS (`14/14`)** | Concurrency, replay, DO restart persistence, CSWSH `403`, JWT revocation `401` |
-| `test:stage-e` | **PASS (`6/6`)** | 5 concurrent writes → `1×201` + `4×409`, hard quota cap, `x-goog-api-key` header |
-| `test:stage-f` | **PASS (`2/2`)** | 36 routes + 50 concurrent WS clients (`p50: 39.5 ms`, `p95: 172 ms`, `0` gaps, `0` dupes) |
-| `test:stage-o` | **PASS (`4/4`)** | Year `2001` eliminated, `SLW vs AUSW` → `live`, bounded `3`-call AI fallback, UI copy |
+| `test:stage-e` | **PASS (`8/8`)** | Concurrent writes (`1×201`+`4×409`), hard quota cap, `x-goog-api-key`, fail-closed revocation (`503`), atomic AI failed-turn persistence |
+| `test:stage-f` | **PASS (`2/2`)** | 36 routes + 50 concurrent WS clients (`p50: 9.9 ms`, `p95: 33.2 ms`, `0` gaps, `0` dupes) |
+| `test:stage-o` | **PASS (`4/4`)** | Year `2001` eliminated, `SLW vs AUSW` → `live`, bounded AI fallback, UI copy |
 | `test:stage-p` | **PASS (`2/2`)** | All 10 AI scenarios, `87%` schema byte reduction (`5,490 B` → `718 B`), in-flight dedup, `live_match` uncached |
-| `frontend/tests/*.test.mjs` | **PASS (`10/10`)** | Zero `dangerouslySetInnerHTML`, safe links, `navy`/`light` persistence |
-| `frontend` production build | **PASS** | `dist/assets/index-BGqyvtbV.js` (`483.56 kB`, `gzip: 136.12 kB`), `BAD_URLS=0` |
-| `test:stage-d` *(known local quirk)* | **6/7** | Line 400 (`1 MB + 50 B` login payload) hits Miniflare/`undici` `fetch failed` on unconsumed body; **live Cloudflare production returns exact `413 {"error":"Request payload too large"}`** |
+| `test:history` / `test:history-batcher` / `test:history-api` | **PASS (`5/5`, `3/3`, `4/4`)** | `T20I` normalization, SQL batcher limits, 9 historical API routes + AI historical tool gating |
+| `frontend` `test:theme` / `test:history` / `markdown.test.mjs` | **PASS (`15/15`)** | `6/6` theme (cwd-safe), `5/5` history UI/API, `4/4` Markdown XSS sanitization |
+| `frontend` production build | **PASS** | `dist/assets/index-CRwKM3k9.js` (`488.98 kB`, `gzip: 137.66 kB`) + 3 lazy history chunks |
+| Chromium E2E QA (local) | **PASS** | `19/19` historical flows (full local Cricsheet DB) + live WS `ball` & `match_status` refetch with `0` reconnects and `0` errors |
+| `test:stage-d` | **PASS (`7/7`)** | `10/10` consecutive runs green; covers explicit `Content-Length` + chunked streaming `413` with early stream cancel |
 
-### Verified Live Environments (Prior to Stage O + P Deploy)
+### Verified Live Environments
 - **Staging (`*-staging.mohasinkhan9825.workers.dev`):** `61/61` live API/WS/AI/Provider checks + Playwright headless Chrome QA (`0` console/page/network errors, `48` CricketData matches synced, `7` Gemini commentaries generated).
-- **Production (`*-prod.mohasinkhan9825.workers.dev`):** Live with `JWT_SECRET`, `GEMINI_API_KEY`, `CRICKETDATA_API_KEY` secrets, `CRICKET_SYNC_ENABLED="false"`, `49` matches (`48` CricketData + `demo`), `31` series, `46` teams, `0` duplicates, Playwright QA (`0` errors), and live `413` verified. *(Still running pre-Stage-O/P build until approved deployment below.)*
+- **Production (`*-prod.mohasinkhan9825.workers.dev`):** Live with `JWT_SECRET`, `GEMINI_API_KEY`, `CRICKETDATA_API_KEY` secrets, `CRICKET_SYNC_ENABLED="false"`, Stages O + P deployed, and `413` verified. *(The historical archive, `wsClient.ts` `match_status` fix, fail-closed revocation `503`, and atomic AI failed-turn persistence remain local and pending deployment.)*
 
 ---
 
@@ -346,14 +373,12 @@ If needed, restore D1 into a fresh recovery database from the exported `.sql` ba
 
 ## Current Limitations & Future Improvements
 
+### Historical & Release-Readiness Limitations
+- **Remote historical D1 incomplete:** `krikbuzz-history-db` holds batches `1–10` only (`hist_players: 14,137`, `hist_career_stats: 4,000`, remaining 3 tables empty) and is **not bound** to any Worker. Resume remaining batches after daily Free Plan D1 write resets (`100,000 rows_written/day` UTC; measured `4×` multiplier on `hist_players`, `5×` on `hist_career_stats`) before binding `HISTORY_DB`.
+- **Cricsheet coverage:** `2001-12-19` to `2026-12-21` (`ODC-By 1.0`); pre-2001 Tests and pre-2002 ODIs are excluded.
+- **Historical search:** Substring `LIKE '%term%'` performs a bounded scan over `14,137` player rows; 9/10 other query patterns use exact PK/secondary index seeks.
+- **Legacy docs:** 8 earlier milestone `.md` files remain tracked in the root directory pending optional archival; `README.md` is the canonical documentation.
 - **Google Search Grounding quota:** Currently `searchGroundingStatus: "quota_exhausted"` on the free-tier Gemini key; standard generation and D1 retrieval tools remain isolated and `ready`. Enabling Google Cloud billing restores live web-search-grounded citations.
 - **CricketData free-tier coverage:** Capped at `100` hits/day (`80` hard cap, Cron disabled by default); `players`, `standings`, and `bbbEnabled` ball-by-ball feeds are unavailable on the free plan.
-- **Historical datasets:** Global yearly totals (e.g. 2026 international runs), IPL all-time centuries, and full player careers are not stored locally. Recommended zero-cost future enhancement: import licensed open **Cricsheet** (`cricsheet.org`) JSON/CSV archives into D1.
-- **Already-synced D1 rows:** Existing `2027` series (`end_date: 2001-*`) and `SLW vs AUSW` (`status: upcoming`) rows will update only after Stage O is deployed and one approved CricketData sync runs.
 - **Workers Free tier:** Queues/DLQ use `ctx.waitUntil()` fallback (no persistent retry across isolate crash); R2 is disabled (`code: 10042`).
-- **Minor non-blocking polish items:**
-  - `parseIsoOrExplicitYearDate()` appends no explicit `Z` on non-ISO datetime strings without TZ (harmless on UTC Workers; minor shift in local IST dev).
-  - `CommentaryPage.tsx` empty-state wording and `FeedUnavailableState` local dev hint (`npm run dev:sim`) can be refined for provider matches.
-  - `buildToolSummaryFallback()` formats `searchMatches`, `getLiveScore`, and `getMatchDetails` (safe generic fallback for other tools).
-  - `per-isolate` `uptimeSeconds` resets across PoP isolates (normal on serverless Workers edge).
-  - Rotate the initial production admin email from `test@gmail.com` to a dedicated admin email after assessment.
+- **Admin email rotation:** Rotate the initial production admin account email to a dedicated address after assessment if desired.

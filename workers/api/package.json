@@ -13,6 +13,9 @@
     "test:stage-f": "node --test tests/stage-f-e2e.test.mjs",
     "test:stage-o": "node --test tests/stage-o.test.mjs",
     "test:stage-p": "node --test tests/stage-p.test.mjs",
+    "test:history": "node --test tests/history-etl.test.mjs",
+    "test:history-batcher": "node --test tests/history-batcher.test.mjs",
+    "test:history-api": "node --test tests/history-api.test.mjs",
     "verify:d1": "node scripts/verify-d1-integrity.mjs",
     "db:migrate:local": "wrangler d1 migrations apply krikbuzz-db-dev --local --env development",
     "db:migrate:list": "wrangler d1 migrations list krikbuzz-db-dev --local --env development"
@@ -21,7 +24,6 @@
     "drizzle-orm": "^0.41.0",
     "hono": "^4.7.5",
     "jose": "^6.0.10",
-    "krikbuzz-live": "file:../..",
     "zod": "^3.24.2"
   },
   "devDependencies": {

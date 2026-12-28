@@ -165,6 +165,101 @@ export default {
       }
     }
 
+    // 5. Test fail-closed JWT revocation check on D1 failure (HTTP requireAuth, optionalAuth & WS)
+    if (url.pathname === '/__e/revocation-d1-failure') {
+      const token = request.headers.get('x-test-token') || '';
+      const brokenDbEnv = {
+        ...env,
+        DB: {
+          prepare: (sql) => {
+            if (sql.includes('revoked_tokens')) {
+              return {
+                bind: () => ({
+                  first: async () => { throw new Error('Simulated D1 outage'); },
+                  run: async () => { throw new Error('Simulated D1 outage'); },
+                }),
+              };
+            }
+            return env.DB.prepare(sql);
+          },
+        },
+      };
+      const authReq = new Request('https://api.krikbuzz.live/api/auth/me', {
+        headers: { Authorization: 'Bearer ' + token },
+      });
+      const optReq = new Request('https://api.krikbuzz.live/api/ai/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+        body: JSON.stringify({ message: 'Explain LBW rule in cricket' }),
+      });
+      const wsReq = new Request('https://api.krikbuzz.live/ws?matchId=e-match&since=0', {
+        headers: { Upgrade: 'websocket', Authorization: 'Bearer ' + token },
+      });
+      const [authRes, optRes, wsRes] = await Promise.all([
+        worker.fetch(authReq, brokenDbEnv, ctx),
+        worker.fetch(optReq, brokenDbEnv, ctx),
+        worker.fetch(wsReq, brokenDbEnv, ctx),
+      ]);
+      return Response.json({
+        requireAuthStatus: authRes.status,
+        optionalAuthStatus: optRes.status,
+        wsStatus: wsRes.status,
+        requireAuthBody: await authRes.json(),
+        optionalAuthBody: await optRes.json(),
+        wsBody: await wsRes.json(),
+      });
+    }
+
+    // 6. Test AI failed-turn persistence on 429/502/503/504 (REST + SSE, new & existing conversations)
+    if (url.pathname === '/__e/ai-failed-turn') {
+      const body = await request.json();
+      const mode = body.mode || '429';
+      const endpoint = body.endpoint || '/api/ai/chat';
+      const aiEnv = {
+        ...env,
+        GEMINI_API_KEY: mode === '503' ? '' : 'AIzaTestFakeProtocolCheckKey12345678',
+        GEMINI_ENABLED: 'true',
+        GEMINI_MODEL: 'gemini-3.5-flash-lite',
+        GEMINI_TIMEOUT_MS: '3000',
+        GEMINI_SEARCH_GROUNDING_ENABLED: 'false',
+      };
+      const origFetch = globalThis.fetch;
+      globalThis.fetch = async (input, init) => {
+        const u = String(input);
+        if (u.includes('generativelanguage.googleapis.com')) {
+          if (mode === '429') return new Response('RESOURCE_EXHAUSTED secret=AIzaTestFakeProtocolCheckKey12345678', { status: 429 });
+          if (mode === '502') return new Response('Internal provider boom', { status: 500 });
+          if (mode === '504') {
+            const err = new Error('The operation was aborted.');
+            err.name = 'AbortError';
+            throw err;
+          }
+          return Response.json({
+            candidates: [{ content: { parts: [{ text: 'LBW stands for Leg Before Wicket.' }] } }],
+          });
+        }
+        return origFetch(input, init);
+      };
+      try {
+        const req = new Request('https://api.krikbuzz.live' + endpoint, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: request.headers.get('Authorization') || '',
+          },
+          body: JSON.stringify({
+            message: body.message || 'Explain LBW in cricket please',
+            ...(body.conversationId ? { conversationId: body.conversationId } : {}),
+          }),
+        });
+        const res = await worker.fetch(req, aiEnv, ctx);
+        const text = await res.text();
+        return Response.json({ status: res.status, text });
+      } finally {
+        globalThis.fetch = origFetch;
+      }
+    }
+
     return worker.fetch(request, env, ctx);
   },
 };
@@ -423,4 +518,94 @@ test('Legacy bcrypt account login returns explicit 403 LEGACY_PASSWORD_MIGRATION
   });
   assert.equal(res.status, 403);
   assert.equal(res.data.code, 'LEGACY_PASSWORD_MIGRATION_REQUIRED');
+});
+
+test('JWT revocation D1 outage fails closed (503) across requireAuth, optionalAuth, and WebSocket auth', async () => {
+  const signup = await reqJson('/api/auth/signup', {
+    method: 'POST',
+    body: { name: 'Revoke User', email: 'revoke-e@krikbuzz.live', password: 'StrongPassword!9' },
+  });
+  assert.equal(signup.status, 201);
+  const token = signup.data.token;
+
+  // Normal D1 works cleanly
+  const okMe = await reqJson('/api/auth/me', { token });
+  assert.equal(okMe.status, 200);
+
+  // When revoked_tokens throws, all auth paths fail closed with 503
+  const failRes = await mf.dispatchFetch('https://api.krikbuzz.live/__e/revocation-d1-failure', {
+    headers: { 'x-test-token': token },
+  });
+  const data = await failRes.json();
+  assert.equal(data.requireAuthStatus, 503);
+  assert.equal(data.optionalAuthStatus, 503);
+  assert.equal(data.wsStatus, 503);
+  assert.match(data.requireAuthBody.error, /temporarily unavailable/i);
+  assert.match(data.optionalAuthBody.error, /temporarily unavailable/i);
+  assert.match(data.wsBody.error, /temporarily unavailable/i);
+});
+
+test('AI chat REST & SSE never persist orphaned user turns or ghost conversations on 429/502/503/504', async () => {
+  const signup = await reqJson('/api/auth/signup', {
+    method: 'POST',
+    body: { name: 'AI Fail User', email: 'aifail-e@krikbuzz.live', password: 'StrongPassword!9' },
+  });
+  assert.equal(signup.status, 201);
+  const token = signup.data.token;
+  const userId = signup.data.user.id;
+  const db = await mf.getD1Database('DB');
+
+  // 1. Failing first turn on NEW conversation creates ZERO ghost conversations or messages
+  const failNewRest = await mf.dispatchFetch('https://api.krikbuzz.live/__e/ai-failed-turn', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ mode: '503', endpoint: '/api/ai/chat' }),
+  });
+  const d503 = await failNewRest.json();
+  assert.equal(d503.status, 503);
+  assert.equal(JSON.parse(d503.text).conversationId, null);
+
+  const failNewSse = await mf.dispatchFetch('https://api.krikbuzz.live/__e/ai-failed-turn', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ mode: '502', endpoint: '/api/ai/chat/stream' }),
+  });
+  const d502 = await failNewSse.json();
+  assert.equal(d502.status, 200);
+  assert.match(d502.text, /event: error/);
+  assert.doesNotMatch(d502.text, /Internal provider boom|AIzaTestFake/);
+
+  const ghostConvs = await db.prepare(`SELECT COUNT(*) AS cnt FROM ai_conversations WHERE user_id = ?`).bind(userId).first();
+  assert.equal(Number(ghostConvs.cnt), 0);
+
+  // 2. Successful new SSE turn atomically creates conversation + 2 messages and returns conversationId in done
+  const okSse = await mf.dispatchFetch('https://api.krikbuzz.live/__e/ai-failed-turn', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ mode: 'ok', endpoint: '/api/ai/chat/stream', message: 'What is LBW rule in cricket?' }),
+  });
+  const okData = await okSse.json();
+  assert.match(okData.text, /event: done/);
+  const doneMatch = okData.text.match(/event: done\ndata: (.+)\n/);
+  assert.ok(doneMatch);
+  const donePayload = JSON.parse(doneMatch[1]);
+  assert.ok(typeof donePayload.conversationId === 'string' && donePayload.conversationId.length > 0);
+  const convId = donePayload.conversationId;
+
+  const afterOk = await db.prepare(`SELECT role FROM ai_messages WHERE conversation_id = ? ORDER BY created_at ASC`).bind(convId).all();
+  assert.deepEqual(afterOk.results.map((r) => r.role), ['user', 'assistant']);
+
+  // 3. Subsequent 429 and 504 failures on EXISTING conversation leave history strictly at [user, assistant]
+  for (const mode of ['504', '429']) {
+    const failFollow = await mf.dispatchFetch('https://api.krikbuzz.live/__e/ai-failed-turn', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ mode, endpoint: '/api/ai/chat', conversationId: convId, message: 'Explain no-ball rule in cricket' }),
+    });
+    const ff = await failFollow.json();
+    assert.equal(ff.status, Number(mode));
+    assert.doesNotMatch(ff.text, /AIzaTestFake/);
+  }
+  const afterFail = await db.prepare(`SELECT role FROM ai_messages WHERE conversation_id = ? ORDER BY created_at ASC`).bind(convId).all();
+  assert.deepEqual(afterFail.results.map((r) => r.role), ['user', 'assistant']);
 });

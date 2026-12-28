@@ -6,6 +6,18 @@ import { aiCommentaries, balls, matches, players, series, standings, teams } fro
 import { cacheGet, cacheSet } from '../utils/cache.js';
 import { formatOvers } from './cricketEngine.js';
 import { getMatchDetail, listMatches } from './matchService.js';
+import {
+  compareHistoricalPlayers as repoCompareHistoricalPlayers,
+  getCompetitionRecords as repoGetCompetitionRecords,
+  getHistoryStatus as repoGetHistoryStatus,
+  getPlayerCareerStats as repoGetPlayerCareerStats,
+  getPlayerSeasonStats as repoGetPlayerSeasonStats,
+  histFormatSchema,
+  histGenderSchema,
+  histMetricSchema,
+  histScopeSchema,
+  resolveHistoricalPlayer,
+} from '../repositories/historyRepository.js';
 
 export interface GeminiFunctionDeclaration {
   name: string;
@@ -197,6 +209,105 @@ export const CRICKET_TOOL_DECLARATIONS: GeminiFunctionDeclaration[] = [
     },
   },
 ];
+
+// Separate read-only historical tools backed by `env.HISTORY_DB` (Cricsheet 2001-2026).
+// Kept distinct from `CRICKET_TOOL_DECLARATIONS` so live/legacy routing stays unaffected when HISTORY_DB is absent.
+export const HISTORICAL_TOOL_DECLARATIONS: GeminiFunctionDeclaration[] = [
+  {
+    name: 'getHistoricalPlayerStats',
+    description:
+      'Retrieve historical career batting and bowling stats from Cricsheet (2001-2026) for a player by name or ID, filtered by format/scope/gender.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        playerQuery: { type: 'STRING', description: 'Player name or Cricsheet ID (e.g. Virat Kohli, ba607b88)' },
+        format: { type: 'STRING', description: 'Optional: Test | ODI | T20I | T20 | ODM | MDM' },
+        scope: { type: 'STRING', description: 'Optional: INTL | IPL | DOMESTIC_T20 | OTHER' },
+        gender: { type: 'STRING', description: 'Optional: male | female' },
+      },
+      required: ['playerQuery'],
+    },
+  },
+  {
+    name: 'getHistoricalSeasonStats',
+    description:
+      'Retrieve season-by-season historical stats from Cricsheet for a player, optionally filtered by competition, format, seasonYear, or gender.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        playerQuery: { type: 'STRING', description: 'Player name or Cricsheet ID' },
+        format: { type: 'STRING', description: 'Optional: Test | ODI | T20I | T20' },
+        competition: { type: 'STRING', description: 'Optional: IPL | INTL_ODI | INTL_T20I | INTL_Test' },
+        seasonYear: { type: 'INTEGER', description: 'Optional year (e.g. 2024)' },
+        gender: { type: 'STRING', description: 'Optional: male | female' },
+        limit: { type: 'INTEGER', description: 'Max season rows (1-20)' },
+      },
+      required: ['playerQuery'],
+    },
+  },
+  {
+    name: 'getHistoricalRecords',
+    description:
+      'Retrieve precomputed competition leaderboards/records from Cricsheet (e.g. IPL, INTL_ODI, INTL_T20I, INTL_Test).',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        competition: { type: 'STRING', description: 'Competition key: IPL | INTL_ODI | INTL_T20I | INTL_Test' },
+        gender: { type: 'STRING', description: 'male | female (default male)' },
+        metric: { type: 'STRING', description: 'runs | wickets | hundreds | fifties | sixes | fours | high_score | five_fers' },
+        limit: { type: 'INTEGER', description: 'Max entries (1-25)' },
+      },
+      required: ['competition'],
+    },
+  },
+  {
+    name: 'compareHistoricalPlayers',
+    description:
+      'Compare two players side-by-side using Cricsheet historical career stats across matching format, scope, and gender.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        playerA: { type: 'STRING', description: 'First player name or ID' },
+        playerB: { type: 'STRING', description: 'Second player name or ID' },
+        format: { type: 'STRING', description: 'Optional: Test | ODI | T20I | T20' },
+        scope: { type: 'STRING', description: 'Optional: INTL | IPL | DOMESTIC_T20 | OTHER' },
+        gender: { type: 'STRING', description: 'Optional: male | female' },
+      },
+      required: ['playerA', 'playerB'],
+    },
+  },
+];
+
+const histPlayerStatsToolArgs = z.object({
+  playerQuery: z.string().trim().min(2).max(80),
+  format: histFormatSchema.optional(),
+  scope: histScopeSchema.optional(),
+  gender: histGenderSchema.optional(),
+});
+
+const histSeasonStatsToolArgs = z.object({
+  playerQuery: z.string().trim().min(2).max(80),
+  format: histFormatSchema.optional(),
+  competition: z.string().trim().min(1).max(80).optional(),
+  seasonYear: z.number().int().min(1877).max(2100).optional(),
+  gender: histGenderSchema.optional(),
+  limit: z.number().int().min(1).max(20).optional(),
+});
+
+const histRecordsToolArgs = z.object({
+  competition: z.string().trim().min(1).max(80),
+  gender: histGenderSchema.default('male'),
+  metric: histMetricSchema.default('runs'),
+  limit: z.number().int().min(1).max(25).optional(),
+});
+
+const histCompareToolArgs = z.object({
+  playerA: z.string().trim().min(2).max(80),
+  playerB: z.string().trim().min(2).max(80),
+  format: histFormatSchema.optional(),
+  scope: histScopeSchema.optional(),
+  gender: histGenderSchema.optional(),
+});
 
 const searchMatchesArgs = z.object({
   status: z.enum(['live', 'upcoming', 'completed']).optional(),
@@ -934,6 +1045,169 @@ export async function executeCricketTool(
             commentary: b.aiStatus === 'generated' && b.aiText ? b.aiText : b.shortCommentary,
             commentarySource: b.aiStatus ?? 'engine',
           })),
+        };
+        break;
+      }
+
+      case 'getHistoricalPlayerStats': {
+        if (!env.HISTORY_DB) {
+          return {
+            tool: toolName,
+            source: 'cricsheet-history-d1',
+            dataTimestamp: now,
+            coverageNote: 'Historical database (HISTORY_DB) is not configured in this environment.',
+            data: null,
+          };
+        }
+        const parsed = histPlayerStatsToolArgs.parse(args);
+        const [status, resolved] = await Promise.all([
+          repoGetHistoryStatus(env.HISTORY_DB),
+          resolveHistoricalPlayer(env.HISTORY_DB, parsed.playerQuery),
+        ]);
+        if (!resolved.player) {
+          envelope = {
+            tool: toolName,
+            source: 'cricsheet-history-d1',
+            dataTimestamp: now,
+            coverageNote: status.coverageNote,
+            data: { query: parsed.playerQuery, player: null, career: [], status },
+          };
+          break;
+        }
+        const career = await repoGetPlayerCareerStats(env.HISTORY_DB, resolved.player.id, {
+          format: parsed.format,
+          scope: parsed.scope,
+          gender: parsed.gender,
+        });
+        envelope = {
+          tool: toolName,
+          source: 'cricsheet-history-d1',
+          dataTimestamp: status.importedAt ?? now,
+          coverageNote:
+            career.length === 0 && !status.tables.hist_career_stats
+              ? 'Historical career table is currently empty; import is incomplete.'
+              : status.coverageNote,
+          data: {
+            player: resolved.player,
+            filters: { format: parsed.format ?? 'ALL', scope: parsed.scope ?? 'ALL', gender: parsed.gender ?? 'ALL' },
+            career,
+            isComplete: status.isComplete,
+          },
+        };
+        break;
+      }
+
+      case 'getHistoricalSeasonStats': {
+        if (!env.HISTORY_DB) {
+          return {
+            tool: toolName,
+            source: 'cricsheet-history-d1',
+            dataTimestamp: now,
+            coverageNote: 'Historical database (HISTORY_DB) is not configured in this environment.',
+            data: null,
+          };
+        }
+        const parsed = histSeasonStatsToolArgs.parse(args);
+        const [status, resolved] = await Promise.all([
+          repoGetHistoryStatus(env.HISTORY_DB),
+          resolveHistoricalPlayer(env.HISTORY_DB, parsed.playerQuery),
+        ]);
+        if (!resolved.player) {
+          envelope = {
+            tool: toolName,
+            source: 'cricsheet-history-d1',
+            dataTimestamp: now,
+            coverageNote: status.coverageNote,
+            data: { query: parsed.playerQuery, player: null, seasons: [], isComplete: status.isComplete },
+          };
+          break;
+        }
+        const result = await repoGetPlayerSeasonStats(env.HISTORY_DB, resolved.player.id, {
+          format: parsed.format,
+          competition: parsed.competition,
+          seasonYear: parsed.seasonYear,
+          gender: parsed.gender,
+          limit: parsed.limit ?? 10,
+          offset: 0,
+        });
+        envelope = {
+          tool: toolName,
+          source: 'cricsheet-history-d1',
+          dataTimestamp: status.importedAt ?? now,
+          coverageNote: !status.tables.hist_season_stats
+            ? 'Historical season statistics table is currently EMPTY (import incomplete). Do NOT treat this as zero runs or missing seasons.'
+            : status.coverageNote,
+          data: {
+            player: resolved.player,
+            filters: {
+              format: parsed.format ?? 'ALL',
+              competition: parsed.competition ?? 'ALL',
+              seasonYear: parsed.seasonYear ?? 'ALL',
+              gender: parsed.gender ?? 'ALL',
+            },
+            seasons: result.seasons,
+            isComplete: status.isComplete,
+          },
+        };
+        break;
+      }
+
+      case 'getHistoricalRecords': {
+        if (!env.HISTORY_DB) {
+          return {
+            tool: toolName,
+            source: 'cricsheet-history-d1',
+            dataTimestamp: now,
+            coverageNote: 'Historical database (HISTORY_DB) is not configured in this environment.',
+            data: null,
+          };
+        }
+        const parsed = histRecordsToolArgs.parse(args);
+        const [status, result] = await Promise.all([
+          repoGetHistoryStatus(env.HISTORY_DB),
+          repoGetCompetitionRecords(env.HISTORY_DB, {
+            competition: parsed.competition,
+            gender: parsed.gender,
+            metric: parsed.metric,
+            limit: parsed.limit ?? 10,
+            offset: 0,
+          }),
+        ]);
+        envelope = {
+          tool: toolName,
+          source: 'cricsheet-history-d1',
+          dataTimestamp: status.importedAt ?? now,
+          coverageNote: !status.tables.hist_competition_records
+            ? 'Historical competition records table is currently EMPTY (import incomplete). Do NOT report an empty leaderboard as verified records.'
+            : status.coverageNote,
+          data: { ...result, isComplete: status.isComplete },
+        };
+        break;
+      }
+
+      case 'compareHistoricalPlayers': {
+        if (!env.HISTORY_DB) {
+          return {
+            tool: toolName,
+            source: 'cricsheet-history-d1',
+            dataTimestamp: now,
+            coverageNote: 'Historical database (HISTORY_DB) is not configured in this environment.',
+            data: null,
+          };
+        }
+        const parsed = histCompareToolArgs.parse(args);
+        const [status, cmp] = await Promise.all([
+          repoGetHistoryStatus(env.HISTORY_DB),
+          repoCompareHistoricalPlayers(env.HISTORY_DB, parsed),
+        ]);
+        envelope = {
+          tool: toolName,
+          source: 'cricsheet-history-d1',
+          dataTimestamp: status.importedAt ?? now,
+          coverageNote: !status.tables.hist_career_stats
+            ? 'Historical career table is currently EMPTY (import incomplete). Cannot compare players until import finishes.'
+            : status.coverageNote,
+          data: { ...cmp, isComplete: status.isComplete },
         };
         break;
       }

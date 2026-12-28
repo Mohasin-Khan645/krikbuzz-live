@@ -296,6 +296,9 @@ export function CricketAiChat({
               );
             } else if (currentEvent === 'done') {
               receivedTerminalEvent = true;
+              if (typeof payload.conversationId === 'string') {
+                setConversationId(payload.conversationId);
+              }
               setMessages((prev) =>
                 prev.map((m) =>
                   m.id === assistantMsgId

@@ -1,5 +1,6 @@
 import type { MiddlewareHandler } from 'hono';
 import type { AppEnv } from '../types/hono.js';
+import { HttpError } from '../utils/http.js';
 import { isTokenRevoked, verifyAuthToken } from '../utils/jwt.js';
 
 async function resolveUserFromRequest(c: Parameters<MiddlewareHandler<AppEnv>>[0]) {
@@ -17,8 +18,15 @@ async function resolveUserFromRequest(c: Parameters<MiddlewareHandler<AppEnv>>[0
     return { status: 'invalid' as const };
   }
 
-  if (await isTokenRevoked(c.env, decoded.jti)) {
-    return { status: 'revoked' as const };
+  try {
+    if (await isTokenRevoked(c.env, decoded.jti)) {
+      return { status: 'revoked' as const };
+    }
+  } catch (err) {
+    if (err instanceof HttpError && err.status === 503) {
+      return { status: 'unavailable' as const };
+    }
+    return { status: 'unavailable' as const };
   }
 
   const user = await c.env.DB.prepare(
@@ -39,6 +47,9 @@ export const requireAuth: MiddlewareHandler<AppEnv> = async (c, next) => {
   if (res.status === 'missing') {
     return c.json({ error: 'Authentication required' }, 401);
   }
+  if (res.status === 'unavailable') {
+    return c.json({ error: 'Authentication verification temporarily unavailable' }, 503);
+  }
   if (res.status === 'revoked') {
     return c.json({ error: 'Token has been revoked. Please log in again.' }, 401);
   }
@@ -54,6 +65,9 @@ export const requireAuth: MiddlewareHandler<AppEnv> = async (c, next) => {
 
 export const optionalAuth: MiddlewareHandler<AppEnv> = async (c, next) => {
   const res = await resolveUserFromRequest(c);
+  if (res.status === 'unavailable') {
+    return c.json({ error: 'Authentication verification temporarily unavailable' }, 503);
+  }
   if (res.status === 'ok') {
     c.set('user', res.user);
     c.set('tokenJti', res.jti);

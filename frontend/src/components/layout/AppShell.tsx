@@ -6,12 +6,17 @@ import {
   Bell,
   ClipboardList,
   Globe2,
+  History,
   LogIn,
+  Menu,
   MessageSquare,
   Radio,
   ShieldCheck,
+  Sparkles,
+  Trophy,
   Wifi,
   WifiOff,
+  X,
 } from 'lucide-react';
 import { apiRequest } from '../../lib/api';
 import { useAuthStore } from '../../stores/authStore';
@@ -36,6 +41,7 @@ interface AppShellProps {
 const topNavItems = (navMatchId: string, hasMatchContext: boolean) => [
   { to: '/', label: 'Matches' },
   { to: '/series', label: 'Series' },
+  { to: '/history', label: 'History' },
   { to: `/match/${navMatchId}`, label: 'Live Centre' },
   { to: `/match/${navMatchId}/scorecard`, label: 'Scorecard' },
   { to: `/match/${navMatchId}/predictions`, label: 'Predictions' },
@@ -92,7 +98,9 @@ export function AppShell({
   const location = useLocation();
 
   const [notifOpen, setNotifOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
   const notifRef = useRef<HTMLDivElement | null>(null);
+  const moreRef = useRef<HTMLDivElement | null>(null);
   const unreadCount = notifications.filter((n) => !n.read).length;
 
   useEffect(() => {
@@ -106,10 +114,25 @@ export function AppShell({
       if (notifRef.current && !notifRef.current.contains(e.target as Node)) {
         setNotifOpen(false);
       }
+      if (moreRef.current && !moreRef.current.contains(e.target as Node)) {
+        setMoreOpen(false);
+      }
     };
-    if (notifOpen) document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, [notifOpen]);
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setNotifOpen(false);
+        setMoreOpen(false);
+      }
+    };
+    if (notifOpen || moreOpen) {
+      document.addEventListener('mousedown', handleClickOutside);
+      document.addEventListener('keydown', handleEscape);
+    }
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleEscape);
+    };
+  }, [notifOpen, moreOpen]);
 
   const effectiveState: 'live' | 'reconnecting' | 'offline' | 'connecting' = hasSocketMatch
     ? connectionState
@@ -138,6 +161,7 @@ export function AppShell({
   const isNavActive = (to: string) => {
     if (to === '/') return location.pathname === '/';
     if (to === '/series') return location.pathname.startsWith('/series');
+    if (to === '/history') return location.pathname.startsWith('/history');
     return location.pathname === to;
   };
 
@@ -222,6 +246,61 @@ export function AppShell({
             </div>
 
             <ThemeToggle />
+
+            {/* Compact tablet/mobile More menu exposing History, Series, Ask AI & Admin without crowding bottom nav */}
+            <div className="relative lg:hidden" ref={moreRef}>
+              <button
+                type="button"
+                onClick={() => {
+                  setMoreOpen((open) => !open);
+                  setNotifOpen(false);
+                }}
+                className={`inline-flex items-center justify-center h-8 w-8 rounded-sm border transition-colors ${
+                  moreOpen || location.pathname.startsWith('/history') || location.pathname.startsWith('/series') || location.pathname === '/ai'
+                    ? 'border-accent text-accent bg-accent-soft'
+                    : 'border-divider bg-canvas text-muted hover:text-ink hover:border-divider-strong'
+                }`}
+                aria-label="More navigation"
+                aria-expanded={moreOpen}
+                aria-haspopup="menu"
+              >
+                {moreOpen ? <X className="h-3.5 w-3.5" aria-hidden="true" /> : <Menu className="h-3.5 w-3.5" aria-hidden="true" />}
+              </button>
+
+              {moreOpen && (
+                <div
+                  role="menu"
+                  aria-label="Additional sections"
+                  className="absolute right-0 mt-2 w-48 bg-surface border border-divider-strong rounded-sm z-50 py-1"
+                >
+                  {[
+                    { to: '/history', label: 'History', icon: History },
+                    { to: '/series', label: 'Series', icon: Trophy },
+                    { to: hasSocketMatch ? `/match/${effectiveNavMatchId}/ask` : '/ai', label: 'Ask AI', icon: Sparkles },
+                    ...(user?.role === 'admin' ? [{ to: '/admin', label: 'Admin', icon: ShieldCheck }] : []),
+                  ].map((item) => {
+                    const Icon = item.icon;
+                    const active = isNavActive(item.to);
+                    return (
+                      <Link
+                        key={item.to}
+                        to={item.to}
+                        role="menuitem"
+                        onClick={() => setMoreOpen(false)}
+                        className={`flex items-center gap-2.5 px-3 py-2 text-xs font-medium transition-colors ${
+                          active
+                            ? 'text-accent bg-accent-soft font-semibold'
+                            : 'text-ink hover:bg-elevated'
+                        }`}
+                      >
+                        <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>{item.label}</span>
+                      </Link>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
 
             {/* Notifications popover */}
             <div className="relative" ref={notifRef}>

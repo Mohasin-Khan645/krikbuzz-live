@@ -1,6 +1,7 @@
 export interface Env {
   // Cloudflare bindings
   DB: D1Database;
+  HISTORY_DB?: D1Database;
   MATCH_ROOM: DurableObjectNamespace;
   COORDINATOR: DurableObjectNamespace;
   JOBS_QUEUE?: Queue<unknown>;

@@ -17,15 +17,43 @@ export async function parseJsonBody<T = unknown>(request: Request, maxBytes = MA
   if (contentLength) {
     const parsed = Number(contentLength);
     if (Number.isFinite(parsed) && parsed > maxBytes) {
+      await request.body?.cancel().catch(() => {});
       throw new HttpError(413, 'Request payload too large');
     }
   }
 
-  const text = await request.text();
-  const actualBytes = new TextEncoder().encode(text).byteLength;
-  if (actualBytes > maxBytes) {
-    throw new HttpError(413, 'Request payload too large');
+  let text = '';
+  if (request.body) {
+    const reader = request.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value || value.byteLength === 0) continue;
+        totalBytes += value.byteLength;
+        if (totalBytes > maxBytes) {
+          await reader.cancel().catch(() => {});
+          throw new HttpError(413, 'Request payload too large');
+        }
+        chunks.push(value);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+
+    if (totalBytes > 0) {
+      const merged = new Uint8Array(totalBytes);
+      let offset = 0;
+      for (const chunk of chunks) {
+        merged.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      text = new TextDecoder().decode(merged);
+    }
   }
+
   if (!text.trim()) {
     return {} as T;
   }

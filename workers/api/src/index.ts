@@ -15,6 +15,7 @@ import { chatRouter } from './routes/chat.js';
 import { askRouter } from './routes/ask.js';
 import { aiRouter } from './routes/ai.js';
 import { adminRouter } from './routes/admin.js';
+import { historyRouter } from './routes/history.js';
 import { handleQueueBatch, handleScheduledCron } from './services/queueConsumer.js';
 import { HttpError } from './utils/http.js';
 import { isValidMatchId, validateWsOrigin, verifyOptionalWsAuth } from './utils/wsSecurity.js';
@@ -69,6 +70,7 @@ app.route('/api', chatRouter);
 app.route('/api', askRouter);
 app.route('/api', aiRouter);
 app.route('/api', adminRouter);
+app.route('/api', historyRouter);
 
 // Consistent 404 for unknown API paths
 app.all('/api/*', (c) => c.json({ error: 'API route not found' }, 404));

@@ -57,6 +57,65 @@ setLegacyBcryptVerifier(async (password, hash) => {
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
+    if (url.pathname === '/__test/oversized-body') {
+      const size = 1024 * 1024 + 50;
+      const payload = 'x'.repeat(size);
+
+      // 1. Standard oversized POST with explicit Content-Length header
+      const resWithHeader = await worker.fetch(
+        new Request('https://api.krikbuzz.live/api/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Content-Length': String(size) },
+          body: payload,
+        }),
+        env,
+        ctx
+      );
+
+      // 2. Chunked/streamed oversized POST without Content-Length header (verifies streaming byte cap & early cancel)
+      const encoded = new TextEncoder().encode(payload);
+      const chunkSize = 64 * 1024;
+      let offset = 0;
+      let chunksSent = 0;
+      let cancelled = false;
+      const stream = new ReadableStream({
+        pull(controller) {
+          if (cancelled || offset >= encoded.byteLength + chunkSize * 8) {
+            controller.close();
+            return;
+          }
+          const slice =
+            offset < encoded.byteLength
+              ? encoded.subarray(offset, offset + chunkSize)
+              : new Uint8Array(chunkSize);
+          offset += chunkSize;
+          chunksSent += 1;
+          controller.enqueue(slice);
+        },
+        cancel() {
+          cancelled = true;
+        },
+      });
+      const resStreamed = await worker.fetch(
+        new Request('https://api.krikbuzz.live/api/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: stream,
+        }),
+        env,
+        ctx
+      );
+
+      return Response.json({
+        withHeaderStatus: resWithHeader.status,
+        withHeaderBody: await resWithHeader.json(),
+        streamedStatus: resStreamed.status,
+        streamedBody: await resStreamed.json(),
+        streamCancelledEarly: cancelled,
+        chunksSent,
+        totalPlannedChunks: Math.ceil((encoded.byteLength + chunkSize * 8) / chunkSize),
+      });
+    }
     if (url.pathname === '/__test/tools') {
       const body = await request.json();
       const result = await executeCricketTool(env, body.tool, body.args || {}, body.ctx || {});
@@ -397,8 +456,15 @@ test('Health, readiness, CORS, security headers, malformed JSON, oversized body,
   const malformed = await reqJson('/api/auth/login', { method: 'POST', body: '{bad-json' });
   assert.equal(malformed.status, 400);
 
-  const oversized = await reqJson('/api/auth/login', { method: 'POST', body: 'x'.repeat(1024 * 1024 + 50) });
-  assert.equal(oversized.status, 413);
+  // Verify oversized 1 MB + 50 B payload rejection inside real workerd without undici/loopback ECONNRESET race
+  // Covers both explicit Content-Length AND chunked/unlabelled streaming bodies
+  const oversized = await reqJson('/__test/oversized-body');
+  assert.equal(oversized.status, 200);
+  assert.equal(oversized.data.withHeaderStatus, 413);
+  assert.equal(oversized.data.withHeaderBody.error, 'Request payload too large');
+  assert.equal(oversized.data.streamedStatus, 413);
+  assert.equal(oversized.data.streamedBody.error, 'Request payload too large');
+  assert.equal(oversized.data.streamCancelledEarly, true);
 });
 
 test('Auth lifecycle: PBKDF2 signup (role ignored), duplicate 409, login, /me, logout revocation, and legacy bcrypt migration check', async () => {

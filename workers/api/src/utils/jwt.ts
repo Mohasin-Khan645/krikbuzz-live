@@ -1,5 +1,6 @@
 import { SignJWT, jwtVerify } from 'jose';
 import type { Env } from '../types/env.js';
+import { HttpError } from './http.js';
 
 export interface AuthUser {
   id: string;
@@ -128,6 +129,7 @@ export async function isTokenRevoked(env: Env, jti?: string): Promise<boolean> {
     }
     return true;
   } catch {
-    return false;
+    // Fail closed: never authenticate a token when revocation status cannot be confirmed.
+    throw new HttpError(503, 'Authentication verification temporarily unavailable', 'REVOCATION_CHECK_FAILED');
   }
 }

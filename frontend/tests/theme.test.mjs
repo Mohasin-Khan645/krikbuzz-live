@@ -3,10 +3,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
+import { fileURLToPath } from 'node:url';
 
-const indexHtml = fs.readFileSync(path.resolve('frontend/index.html'), 'utf8');
-const toggleSrc = fs.readFileSync(path.resolve('frontend/src/components/ui/ThemeToggle.tsx'), 'utf8');
-const storeSrc = fs.readFileSync(path.resolve('frontend/src/stores/themeStore.ts'), 'utf8');
+const frontendDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const indexHtml = fs.readFileSync(path.join(frontendDir, 'index.html'), 'utf8');
+const toggleSrc = fs.readFileSync(path.join(frontendDir, 'src/components/ui/ThemeToggle.tsx'), 'utf8');
+const storeSrc = fs.readFileSync(path.join(frontendDir, 'src/stores/themeStore.ts'), 'utf8');
 
 const scriptMatch = indexHtml.match(/<script>([\s\S]*?)<\/script>/);
 assert.ok(scriptMatch, 'Expected inline theme bootstrap script inside frontend/index.html');
