@@ -1,0 +1,11 @@
+-- Krikbuzz Live D1 Migration 0003: Non-live match statuses parity marker
+-- Mirrors backend/prisma/migrations/20261227120000_add_non_live_match_statuses/migration.sql.
+--
+-- IMPORTANT D1 SAFETY NOTE:
+-- On SQLite/Cloudflare D1, `DROP TABLE "matches"` inside a CHECK-constraint rebuild
+-- triggers `ON DELETE CASCADE` into `innings`, `balls`, `predictions`, `chat_messages`,
+-- and `match_events` when foreign keys are active (and D1 restricts `PRAGMA foreign_keys = OFF`).
+-- Therefore, all 6 MatchStatus values ('upcoming', 'live', 'completed', 'abandoned',
+-- 'cancelled', 'postponed') are included directly in `0001_init.sql` for D1 so no
+-- table rebuild or cascade risk ever occurs.
+SELECT 1;

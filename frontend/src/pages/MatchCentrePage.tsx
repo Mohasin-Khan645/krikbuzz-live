@@ -211,9 +211,15 @@ export function MatchCentrePage({ matchId = 'demo' }: { matchId?: string }) {
 
                 {filteredBalls.length === 0 && (
                   <div className="py-10 text-center text-xs text-muted">
-                    {filter === 'all'
-                      ? 'Deliveries will stream in automatically as the simulator runs.'
-                      : 'No deliveries match this filter yet.'}
+                    {filter !== 'all'
+                      ? 'No deliveries match this filter yet.'
+                      : match.isDemo || match.sourceType === 'SIMULATED_DEMO'
+                        ? 'Deliveries will stream in automatically as the simulator runs.'
+                        : match.sourceType === 'CRICKETDATA'
+                          ? match.bbbEnabled
+                            ? 'Waiting for ball-by-ball updates from the match feed.'
+                            : 'Live ball-by-ball commentary is not available from the data provider for this match. Summary scores update here when provided.'
+                          : 'No deliveries recorded yet for this match.'}
                   </div>
                 )}
               </div>

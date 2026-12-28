@@ -1,162 +1,359 @@
 # Krikbuzz Live
 
-**Production-Oriented Full-Stack Cricket Match Centre with AI**  
-India AI Open — Round 2
+**Full-Stack Real-Time Cricket Match Centre & Grounded Cricket AI**  
+Cloudflare Workers Production Architecture · Legacy Express + PostgreSQL + Render Rollback Stack
 
-Krikbuzz Live is a real-time cricket telemetry and fan engagement platform featuring an always-live simulated demo match (`demo`), gap-free WebSocket replay, server-locked over predictions, a live leaderboard, rate-limited AI-moderated fan chat, asynchronous AI ball commentary, and strictly grounded Ask the Match Q&A.
-
----
-
-## Architecture
-
-```
-┌─────────────────┐      REST + WS (/ws)      ┌──────────────────────────┐
-│  React + Vite   │ ◄───────────────────────► │   API Server (Express)   │
-│  Tailwind + TS  │                           │   ws Hub + Auth + AI     │
-└─────────────────┘                           └────────────┬─────────────┘
-                                                           │
-                                            Redis Pub/Sub (or PG LISTEN/NOTIFY)
-                                                           │
-                                              ┌────────────▼─────────────┐
-                                              │  Simulator Worker Proc   │
-                                              │  (separate container)    │
-                                              └────────────┬─────────────┘
-                                                           │
-                                              ┌────────────▼─────────────┐
-                                              │   PostgreSQL + Prisma    │
-                                              └──────────────────────────┘
-```
-
-- **Separate Simulator Worker (`backend/src/simulator.ts`)**: Generates deliveries every ~3 seconds inside a PostgreSQL transaction with row-level locking (`FOR UPDATE`), commits first, and only *then* publishes the ball event via Redis Pub/Sub (when `REDIS_URL` is set) or PostgreSQL `LISTEN`/`NOTIFY` (zero extra infra for single-node runs).
-- **Zero-Loss WebSocket Hub (`backend/src/services/wsHub.ts`)**: Exposes `/ws?matchId=demo&since=SEQ`. On connect/reconnect, the client is subscribed immediately and incoming live events are buffered while missed persisted balls are replayed in ascending `seq` order, deduplicated, and flushed before resuming live broadcast.
-- **Three Distinct Server-Side AI Services (`backend/src/services/aiService.ts`)**:
-  1. **AI Commentary**: Asynchronous one-line commentary per ball — never blocks delivery broadcasting; shows clean fallback/unavailable state without API key.
-  2. **Ask the Match**: Retrieves verified numerical statistics from PostgreSQL first; Gemini only phrases grounded facts (deterministic factual fallback when unconfigured) and refuses unsupported predictions.
-  3. **AI Chat Moderation**: Screens every message before persistence/broadcast, returns HTTP `422` for blocked content, and fails safely (closed) when moderation is unavailable.
+Krikbuzz Live is a real-time cricket discovery platform and live match centre featuring multi-match discovery, gap-free WebSocket replay, server-locked over predictions, a live leaderboard, rate-limited AI-moderated fan chat, asynchronous AI ball commentary, and a dedicated Gemini-powered Cricket AI assistant backed by 13 read-only database retrieval tools.
 
 ---
 
-## Environment Variables
+## Live Production URLs (Cloudflare `workers.dev`)
 
-Copy `.env.example` to `.env` (or `backend/.env`):
-
-| Variable | Required | Description |
+| Component | URL | Resource |
 | --- | --- | --- |
-| `DATABASE_URL` | Yes | PostgreSQL connection string |
-| `JWT_SECRET` | Yes (prod) | Strong random secret (min 16 chars; 32+ recommended) |
-| `JWT_EXPIRES_IN` | No | Session expiry (default `7d`) |
-| `CORS_ORIGIN` | No | Allowed frontend origin(s), comma-separated |
-| `REDIS_URL` | No | Redis URL for multi-instance pub/sub + distributed rate limiting |
-| `GEMINI_API_KEY` | No | Server-side Gemini API key (never exposed to frontend) |
-| `GEMINI_MODEL` | No | Default `gemini-2.0-flash` |
-| `DEMO_MATCH_ID` | No | Default `demo` |
-| `SIMULATOR_INTERVAL_MS` | No | Delivery interval in ms (default `3000`) |
-| `ADMIN_EMAIL` / `ADMIN_PASSWORD` | Seed | Bootstrap admin account credentials |
-| `VITE_API_BASE_URL` | No | Public API base URL for split frontend hosting (empty for same-origin proxy) |
-| `VITE_WS_BASE_URL` | No | Public WS base URL for split frontend hosting (empty for same-origin proxy) |
+| **Frontend (Static Assets SPA)** | https://krikbuzz-live-web-prod.mohasinkhan9825.workers.dev | `krikbuzz-live-web-prod` |
+| **Backend API (Hono Worker)** | https://krikbuzz-live-api-prod.mohasinkhan9825.workers.dev | `krikbuzz-live-api-prod` |
+| **WebSocket Stream** | `wss://krikbuzz-live-api-prod.mohasinkhan9825.workers.dev/ws?matchId=<id>&since=<SEQ>` | `MatchRoomDO` |
+| **Readiness Probe** | https://krikbuzz-live-api-prod.mohasinkhan9825.workers.dev/api/health/ready | D1 + DO + Config |
+| **Production Database** | Cloudflare D1 (`APAC`/`SIN`) | `krikbuzz-db-production` |
+
+> **Cost Profile:** Deployed on Cloudflare Free Tier `*.workers.dev` subdomains with zero custom domain cost. No paid Workers Queues or R2 bindings are required for core operation.
 
 ---
 
-## Quick Start (Docker Compose)
+## Key Features & Capabilities
 
+- **Match Discovery Homepage (`/`)**: Separates real `CRICKETDATA` / `ADMIN_MANAGED` matches into Live, Upcoming, Completed, and Series/Tournaments with search, team, series, status, category, and IST date filters. Simulated demo matches are cleanly excluded from public live discovery and accessible directly at `/match/demo`.
+- **Live Match Centre (`/match/:id`)**: Prominent scoreboard, crease ledger, recent overs, ball-by-ball commentary timeline, full scorecard, fall of wickets, and partnerships. Provider matches without ball-by-ball feeds (`bbbEnabled: false`) display neutral summary-score messaging rather than simulated ball copy.
+- **Zero-Loss Real-Time Updates (`/ws`)**: Deterministic per-match Durable Object rooms (`MatchRoomDO`) using the Cloudflare WebSocket Hibernation API with monotonic sequence numbers, idempotent deduplication, reconnect replay (`?since=<SEQ>&sinceEventId=<ID>`), and presence counts.
+- **Over Predictions & Leaderboard**: Server-locked run-bucket predictions (`0-5`, `6-10`, `11+`) scored automatically on over completion (`10` exact / `3` adjacent / `0` miss) with duplicate prevention (`409`).
+- **Moderated Fan Chat**: Rate-limited (`5 / 10s / user`) with layered moderation — Layer 1 deterministic XSS/script/profanity filter (`422`), Layer 2 optional Gemini classifier — so legitimate messages are never dropped due to AI quota limits.
+- **Krikbuzz Cricket AI (`/ai` & `/match/:id/ask`)**: Direct Gemini REST integration (`x-goog-api-key` header) with deterministic 8-category intent routing, scoped tool declarations, in-flight deduplication, parallel execution, safe non-live caching, SSE streaming (`meta`, `tool`, `delta`, `done`, `error`), private owner-scoped conversation history, and isolated Google Search Grounding.
+- **Admin Console (`/admin`)**: Server-enforced RBAC for fixture creation, status transitions, manual ball-by-ball scoring (optimistic concurrency via `expectedSeq`), AI/provider telemetry, and manual CricketData.org sync.
+- **Visual Identity**: Midnight Navy (default) and Clean White themes with instant `localStorage`-persisted switching, Barlow Condensed / Inter / IBM Plex Mono typography, and zero horizontal overflow on mobile (`360px`–`430px`+).
+
+---
+
+## System Architecture
+
+### Primary Production Stack (Cloudflare-Native — `workers/`)
+
+```text
+┌─────────────────────────────┐      HTTPS REST + WSS (/ws)      ┌────────────────────────────────┐
+│   React 18 + Vite + TS      │ ◄──────────────────────────────► │  krikbuzz-live-api-prod        │
+│   krikbuzz-live-web-prod    │                                  │  Hono + Zod + Jose JWT         │
+│   (Workers Static Assets)   │                                  └───────┬──────────┬─────────────┘
+└─────────────────────────────┘                                          │          │
+                                             ┌───────────────────────────┘          └──────────────────────────┐
+                                             ▼                                                                 ▼
+                               ┌─────────────────────────────┐                               ┌─────────────────────────────────┐
+                               │  Cloudflare D1 (SQLite)     │                               │  Durable Objects (SQLite v1)    │
+                               │  17 tables · 4 migrations   │                               │  • MatchRoomDO (WS Hibernation) │
+                               │  (krikbuzz-db-production)   │                               │  • CoordinatorDO (Atomic State) │
+                               └─────────────────────────────┘                               └─────────────────────────────────┘
+                                             │                                                                 │
+                         ┌───────────────────┴───────────────────┐                                             │
+                         ▼                                       ▼                                             ▼
+            ┌──────────────────────────┐           ┌──────────────────────────┐          ┌──────────────────────────────┐
+            │  Gemini REST API         │           │  CricketData.org API     │          │  Atomic Locks / Quotas       │
+            │  (x-goog-api-key header) │           │  (apikey stripped on rx) │          │  • Sliding-window rate limit │
+            │  + ctx.waitUntil() jobs  │           │  + Cron 0 * * * * (opt)  │          │  • AI RPM budget & leases    │
+            └──────────────────────────┘           └──────────────────────────┘          │  • Daily provider hard limit │
+                                                                                         └──────────────────────────────┘
+```
+
+### Preserved Legacy / Rollback Stack (`backend/` + Render + Docker)
+
+The original Express + TypeScript + native `ws` + Prisma + PostgreSQL + Redis + separate Simulator Worker stack remains **completely untouched** in `backend/`, `docker-compose.yml`, `render.yaml`, and `render.free.yaml` as an instant zero-loss rollback target.
+
+---
+
+## Technology Stack
+
+| Layer | Cloudflare Production (`workers/`) | Legacy Rollback (`backend/`) |
+| --- | --- | --- |
+| **Frontend** | React, Vite, TypeScript, Tailwind CSS, React Router, TanStack Query, Zustand, Lucide React | Same (`frontend/`) |
+| **API Runtime** | Cloudflare Workers, Hono, TypeScript, Zod | Node.js, Express, TypeScript, Zod |
+| **Database** | Cloudflare D1 (SQLite), Drizzle ORM (17 tables) | PostgreSQL 16, Prisma ORM |
+| **Real-Time** | Durable Objects (`MatchRoomDO`) + WebSocket Hibernation API | Native `ws` + Redis Pub/Sub (or PG `LISTEN/NOTIFY`) |
+| **Coordination** | Durable Objects (`CoordinatorDO` SQLite) | Redis 7 (rate limits, AI budget, locks, quotas) |
+| **Auth** | Web Crypto PBKDF2-SHA256 (`100k` iter), `jose` HS256 JWT, D1 `revoked_tokens` | `bcrypt`, `jsonwebtoken`, PostgreSQL/Redis revocation |
+| **AI** | Direct Gemini REST (`gemini-3.5-flash-lite`), 13 read-only D1 tools, SSE | Gemini SDK/REST + 13 read-only PG tools |
+| **Cricket Data** | CricketData.org adapter (`CRICKET_DATA_PROVIDER=cricketdata`) | Same adapter pattern |
+| **Hosting** | Cloudflare Workers Static Assets + Workers API (`workers.dev`) | Docker Compose / Render (`render.yaml`, `render.free.yaml`) |
+
+---
+
+## Project Structure
+
+```text
+krikbuzz-live/
+├── frontend/                   # Shared React + Vite + TS SPA
+│   ├── src/
+│   │   ├── components/         # UI primitives, match, chat, AI (CricketAiChat, MarkdownContent), predictions, layout
+│   │   ├── hooks/              # Match detail & WebSocket hooks
+│   │   ├── lib/                # config.ts (API/WS URLs), api.ts, wsClient.ts, format.ts
+│   │   ├── pages/              # Discovery, Series, MatchCentre, Scorecard, Commentary, Predictions, Leaderboard, Chat, Ask AI, Auth, Profile, Admin
+│   │   ├── stores/             # authStore, matchStore, themeStore
+│   │   └── types/              # Shared TypeScript contracts
+│   └── tests/                  # Frontend unit tests (Markdown sanitization, theme store)
+├── workers/
+│   ├── api/                    # Cloudflare Hono API Worker (krikbuzz-live-api-*)
+│   │   ├── migrations/         # 0001_init.sql .. 0004_add_revoked_tokens.sql
+│   │   ├── scripts/            # export-pg-to-d1.mjs, verify-d1-integrity.mjs, seed-d1.mjs
+│   │   ├── src/
+│   │   │   ├── db/             # Drizzle D1 schema (17 tables) & client helper
+│   │   │   ├── durable-objects/# MatchRoomDO.ts, CoordinatorDO.ts
+│   │   │   ├── middleware/     # auth.ts (RBAC + revocation), rateLimit.ts
+│   │   │   ├── providers/      # cricketDataProvider.ts, cricketDataOrgProvider.ts, index.ts
+│   │   │   ├── routes/         # health, auth, matches, series, predictions, chat, ask, ai, admin
+│   │   │   ├── services/       # aiIntentRouter, aiService, cricketEngine, cricketTools, deliveryService, matchService, matchStatus, predictionService, queueConsumer, storageService, syncService
+│   │   │   ├── types/          # Env, Hono, auth, realtime types
+│   │   │   └── utils/          # cache, coordinator, http, jwt, password, realtime, turnstile, wsSecurity
+│   │   ├── tests/              # schema-parity, durable-objects, stage-d, stage-e, stage-f-e2e, stage-o, stage-p
+│   │   └── wrangler.toml       # Separate development / staging / production configs
+│   └── web/
+│       └── wrangler.toml       # Cloudflare Workers Static Assets SPA config
+├── backend/                    # Untouched Express + Prisma + PG + Redis + Simulator stack
+├── docker-compose.yml          # Local Docker stack (web, api, simulator, postgres, redis)
+├── render.yaml                 # Paid Render blueprint (preserved)
+├── render.free.yaml            # Zero-cost Render blueprint (preserved)
+└── README.md                   # Canonical project documentation (this file)
+```
+
+---
+
+## Database Design (17 Tables — D1 & PostgreSQL Parity)
+
+All 17 tables are maintained identically across Prisma (`backend/prisma/schema.prisma`) and Drizzle/D1 (`workers/api/migrations/0001`–`0004`):
+
+1. `users` · 2. `series` · 3. `teams` · 4. `players` · 5. `standings` · 6. `provider_sync_logs` · 7. `matches` · 8. `innings` · 9. `balls` · 10. `predictions` · 11. `prediction_results` · 12. `chat_messages` · 13. `ai_commentaries` · 14. `match_events` · 15. `ai_conversations` · 16. `ai_messages` · 17. `revoked_tokens`
+
+**Migrations (`workers/api/migrations/`):**
+- `0001_init.sql` — All core tables, `CHECK` enums (including all 6 match statuses), `UNIQUE`, indexes, and inline foreign keys.
+- `0002_add_ai_conversations.sql` — Private AI conversations & messages.
+- `0003_add_non_live_match_statuses.sql` — Safe zero-drop parity marker (`abandoned`, `cancelled`, `postponed`).
+- `0004_add_revoked_tokens.sql` — Durable JWT revocation (`jti`, `expires_at`).
+
+**Key SQLite/D1 adaptations:**
+- `SELECT ... FOR UPDATE` replaced by single-threaded per-match `MatchRoomDO` sequencing + D1 `UNIQUE(match_id, seq)`.
+- Multi-row writes use atomic `db.batch()`.
+- Timestamps stored as sortable ISO-8601 UTC text; booleans as `0`/`1` integers with `CHECK`; JSON columns validated via Zod.
+- **Password migration:** New signups use PBKDF2-SHA256 (`100k` iterations, 16-byte random salt). Imported legacy `bcrypt` accounts return explicit `403 LEGACY_PASSWORD_MIGRATION_REQUIRED` on Workers Free unless a pure-JS verifier is enabled (`ALLOW_LEGACY_BCRYPT_VERIFY="true"` on Workers Paid), which transparently rehashes to PBKDF2 on login.
+
+---
+
+## Cricket Data Normalization & Status Precedence
+
+Implemented in `workers/api/src/providers/cricketDataOrgProvider.ts` and `workers/api/src/services/matchStatus.ts`:
+
+- **Safe provider calls:** Query param `apikey` is stripped immediately by `stripProviderApiKey()` before caching, quota reconciliation, or logging. Daily usage is gated atomically in `CoordinatorDO` (`CRICKETDATA_DAILY_HARD_LIMIT`).
+- **No synthetic ball fabrication:** `match_bbb` is strictly skipped unless `bbbEnabled === true`. Free-tier CricketData summary scores never generate fake `Ball` rows.
+- **Series `endDate` year normalization (`parseSeriesDateRange`, Stage O):** Infers missing years strictly from `startDate`'s UTC year (or a single explicit 4-digit year in `seriesName`), rolls `+1` year across December→January boundaries, preserves explicit years, and returns `undefined` for malformed/ambiguous dates (eliminating JS `Date.parse()` year-`2001` bugs).
+- **Ashes classification (Stage O):** Word-boundary `\bashes\b` (case-insensitive) classifies *The Ashes* and *Womens Ashes* as `international` without affecting unrelated substrings.
+- **Match status precedence (`normalizeMatchStatus`, Stage O):**
+  1. Terminal non-live text (`abandoned`, `cancelled`, `postponed`).
+  2. Completed result text (`won by`, `match tied`, `match drawn`, etc.) or `matchEnded === true`.
+  3. Explicit scheduled/not-started text (protects against stale score payloads).
+  4. Active innings evidence (`hasActiveScore === true` for positive finite runs/wickets/overs) or active play/toss text (`opt to bat/bowl`, `reduced to`, `innings break`, `rain delay`, etc.) — overrides missing/`false` `matchStarted`.
+  5. Explicit `matchStarted === true`.
+  6. Default: `upcoming`.
+
+---
+
+## AI Architecture & Intent Routing (Stages O & P)
+
+- **Direct Gemini REST (`workers/api/src/services/aiService.ts`):** Calls `generativelanguage.googleapis.com` with `x-goog-api-key` header (never in URLs or logs), distributed RPM budget/concurrency leases in `CoordinatorDO`, bounded timeouts, and isolated Google Search Grounding cooldowns.
+- **Deterministic 8-Category Intent Router (`workers/api/src/services/aiIntentRouter.ts`, zero extra Gemini calls):**
+
+| Intent | Scoped Tools | Max Rounds | Search Grounding | Response Cache TTL |
+| --- | --- | ---: | --- | ---: |
+| `live_match` *(priority when `matchId` set)* | `getLiveScore`, `getMatchDetails`, `getRecentCommentary` | `2` | No | **`0 s` (never cached)** |
+| `rules_general` | None (`[]`) | `1` | No | `300 s` |
+| `historical_records` | None (`[]`) | `1` | Yes *(fast honest refusal on cooldown)* | `120 s` |
+| `season_stats` | `getTopRunScorers`, `getTopWicketTakers`, `searchMatches` (or `getSeriesDetails`, `getTournamentStandings`) | `2` | Yes | `60 s` |
+| `player_stats` | `comparePlayers` or `getPlayerProfile` + `getPlayerCareerStats` | `2` | Yes | `60 s` |
+| `team_stats` | `getTeamStatistics`, `searchMatches` | `2` | No | `30 s` |
+| `match_results` | `searchMatches`, `getMatchDetails`, `getMatchScorecard` (or `getSeriesDetails`) | `2` | No | `20 s` |
+| `ambiguous_insufficient` | None (`[]`) | `1` | No | `0 s` |
+
+- **13 Read-Only D1 Retrieval Tools (`workers/api/src/services/cricketTools.ts`):** `searchMatches`, `getMatchDetails`, `getLiveScore`, `getMatchScorecard`, `getPlayerProfile`, `getPlayerCareerStats`, `comparePlayers`, `getSeriesDetails`, `getTournamentStandings`, `getTopRunScorers`, `getTopWicketTakers`, `getTeamStatistics`, `getRecentCommentary`.
+- **Stage P Optimizations:**
+  - **87% smaller tool schemas:** `5,490 B` (all 13 tools) → **`718 B` average**.
+  - **In-flight `Promise` deduplication:** Prevents duplicate D1 queries even inside concurrent `Promise.all()` batches.
+  - **Strict scope enforcement:** Rejects out-of-scope tool invocations before execution.
+  - **Bounded empty-response recovery (Stage O):** After the tool loop exits without text, sends a single tool-less (`hasTools: false`, `maxAttempts: 1`) synthesis request with clean JSON tool results; if still empty, falls back to verified retrieved records via `buildToolSummaryFallback()` without inventing statistics.
+
+---
+
+## API & WebSocket Reference (36 HTTP Routes + `/ws`)
+
+| Area | Endpoint | Method | Auth |
+| --- | --- | --- | --- |
+| **Health** | `/api/health`, `/api/health/ready` | `GET` | Public |
+| **Auth** | `/api/auth/signup`, `/api/auth/login` | `POST` | Public (`30/60s`) |
+| **Auth** | `/api/auth/logout`, `/api/auth/me` | `POST`, `GET` | Bearer (`requireAuth`) |
+| **Matches** | `/api/matches`, `/api/matches/:id`, `/api/matches/:id/balls` | `GET` | Public |
+| **Matches** | `/api/matches/:id/simulate` | `POST` | Admin |
+| **Series & Teams** | `/api/series`, `/api/series/:id`, `/api/series/:id/standings`, `/api/teams` | `GET` | Public |
+| **Providers** | `/api/providers/status` | `GET` | Admin |
+| **Predictions** | `/api/matches/:id/predictions` | `POST` | Bearer (`30/60s`) |
+| **Predictions** | `/api/matches/:id/predictions/me` | `GET` | Bearer |
+| **Predictions** | `/api/matches/:id/predictions/status`, `/api/matches/:id/leaderboard` | `GET` | Public |
+| **Fan Chat** | `/api/matches/:id/chat` | `GET`, `POST` | Public / Bearer (`5/10s`, moderated `422`) |
+| **Ask Match** | `/api/matches/:id/ask` | `POST` | Public (`20/60s`) |
+| **Cricket AI** | `/api/ai/status` | `GET` | Public |
+| **Cricket AI** | `/api/ai/conversations`, `/api/ai/conversations/:id` | `GET`, `POST`, `DELETE` | Bearer (owner-only IDOR `404`) |
+| **Cricket AI** | `/api/ai/chat`, `/api/ai/chat/stream` | `POST` | Optional Bearer (`15/60s`, SSE) |
+| **Admin** | `/api/admin/overview`, `/api/admin/ai`, `/api/admin/provider` | `GET` | Admin |
+| **Admin** | `/api/admin/matches`, `/api/admin/matches/:id/status`, `/api/admin/matches/:id/deliveries`, `/api/admin/provider/sync` | `POST`, `PATCH` | Admin |
+| **Realtime** | `/ws?matchId=<id>&since=<SEQ>` | `WS` | Optional JWT + CSWSH Origin check (`403`) |
+
+**Security Controls:** Exact `CORS_ORIGIN` allowlist (no wildcard in staging/production), `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, `/internal/*` blocked (`404`), `1 MB` JSON body cap (`413`), malformed JSON (`400`), `>=32`-char non-placeholder `JWT_SECRET` enforced on **both** HTTP and WebSocket auth when `REQUIRE_PRODUCTION_SECRETS="true"`, and optional Cloudflare Turnstile support.
+
+---
+
+## Environment Variables (Names Only — Never Commit Values)
+
+### Cloudflare API Worker (`workers/api/wrangler.toml`)
+- **Non-secret `[vars]`:** `ENVIRONMENT`, `REQUIRE_PRODUCTION_SECRETS`, `CORS_ORIGIN`, `DEMO_MATCH_ID`, `JWT_EXPIRES_IN`, `GEMINI_MODEL`, `GEMINI_ENABLED`, `GEMINI_TIMEOUT_MS`, `GEMINI_MAX_OUTPUT_TOKENS`, `GEMINI_SEARCH_GROUNDING_ENABLED`, `GEMINI_RPM_BUDGET`, `GEMINI_BACKGROUND_RPM_RESERVE`, `GEMINI_MAX_CONCURRENCY`, `CRICKET_DATA_PROVIDER`, `CRICKET_DATA_BASE_URL`, `CRICKETDATA_DAILY_HARD_LIMIT`, `CRICKET_SYNC_ENABLED`, `ADMIN_NAME`, `ADMIN_EMAIL`, `ALLOW_LEGACY_BCRYPT_VERIFY`.
+- **Secrets (`wrangler secret put <NAME> --env <staging|production>`):** `JWT_SECRET`, `GEMINI_API_KEY`, `CRICKETDATA_API_KEY`, `ADMIN_PASSWORD` *(seed/optional)*, `TURNSTILE_SECRET_KEY` *(optional)*.
+
+### Frontend Build-Time (`frontend/`)
+- `VITE_API_BASE_URL` — target API origin (e.g. `https://krikbuzz-live-api-prod.mohasinkhan9825.workers.dev`).
+- `VITE_WS_BASE_URL` — target WebSocket origin (e.g. `wss://krikbuzz-live-api-prod.mohasinkhan9825.workers.dev`).
+
+### Legacy Express / Docker Backend (`backend/.env.example`)
+- `DATABASE_URL`, `DIRECT_URL`, `REDIS_URL`, `JWT_SECRET`, `JWT_EXPIRES_IN`, `CORS_ORIGIN`, `GEMINI_API_KEY`, `GEMINI_MODEL`, `GEMINI_ENABLED`, `CRICKETDATA_API_KEY`, `CRICKET_DATA_PROVIDER`, `CRICKET_DATA_BASE_URL`, `CRICKETDATA_DAILY_HARD_LIMIT`, `CRICKET_SYNC_ENABLED`, `EMBED_SYNC_SCHEDULER`, `DEMO_MATCH_ID`, `SIMULATOR_INTERVAL_MS`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`.
+
+---
+
+## Local Development & Setup
+
+### Option A — Cloudflare Workers (Local Miniflare + Frontend)
+```powershell
+npm --prefix workers/api install
+npm --prefix frontend install
+npm --prefix workers/api run db:migrate:local
+npm --prefix workers/api run dev        # Local Worker API + D1 + DO
+npm --prefix frontend run dev           # Vite dev server on :5173
+```
+
+### Option B — Docker Compose (Legacy Express + PostgreSQL + Redis)
 ```bash
 cp .env.example .env
 docker compose up --build
-```
-
-Services started:
-- **Web (nginx + React SPA)**: `http://localhost:8080`
-- **API + WebSocket**: `http://localhost:4000`
-- **Simulator Worker**: runs continuously as its own container
-- **PostgreSQL 16** & **Redis 7**
-
-Seed the database once after startup:
-
-```bash
 docker compose exec api npx tsx prisma/seed.ts
 ```
+Serves web on `http://localhost:8080` and API/WS on `http://localhost:4000`.
 
----
-
-## Local Development (Without Docker)
-
-1. Ensure PostgreSQL is running and configure `backend/.env` from `.env.example`.
-2. Install dependencies:
-   ```bash
-   npm --prefix backend install
-   npm --prefix frontend install
-   ```
-3. Generate Prisma client, push schema (or run migrations), and seed:
-   ```bash
-   npm run db:generate
-   npm run db:push
-   npm run db:seed
-   ```
-4. Run all three processes in separate terminals:
-   ```bash
-   npm run dev:api   # Express + /ws server on :4000
-   npm run dev:sim   # Dedicated demo match simulator worker
-   npm run dev:web   # Vite dev server on :5173 (proxies /api and /ws)
-   ```
-
-Default seeded accounts:
-- **Admin**: configured via `ADMIN_EMAIL` / `ADMIN_PASSWORD` (defaults in `.env.example`)
-- **Fan**: `fan@krikbuzz.live` / `FanPass!2026`
-
----
-
-## Database Migrations
-
-For production deployments:
-
+### Option C — Legacy Backend Without Docker
 ```bash
-cd backend
-npx prisma generate
-npx prisma migrate deploy
-npx tsx prisma/seed.ts
+npm --prefix backend install
+npm --prefix frontend install
+npm run db:generate && npm run db:push && npm run db:seed
+npm run dev:api   # Express + /ws on :4000
+npm run dev:sim   # Dedicated simulator worker
+npm run dev:web   # Vite on :5173
 ```
 
-For schema changes during development:
-
-```bash
-cd backend
-npx prisma migrate dev --name <migration_name>
-```
+### Database Migration & Integrity Utilities (`workers/api/scripts/`)
+- `export-pg-to-d1.mjs` — Read-only (`BEGIN READ ONLY`) PostgreSQL → D1 SQL + JSON manifest exporter.
+- `verify-d1-integrity.mjs` — Verifies 17 tables, `PRAGMA foreign_key_check === 0`, unique monotonic ball `seq`, password hash schemes, and manifest row counts.
+- `seed-d1.mjs` — Idempotent UTF-8 seed generator (`--out <path>`); seeds `demo` match + `IND`/`AUS` teams, and creates an admin user **only** when `ADMIN_EMAIL` and `ADMIN_PASSWORD` are explicitly set.
 
 ---
 
-## Mandatory API & WebSocket Contract
+## Testing & Verified Results
 
-| Endpoint | Auth | Notes |
+```powershell
+npm --prefix workers/api run typecheck       # TypeScript strict check
+npm --prefix workers/api run test:schema     # D1 17-table schema & Drizzle parity
+npm --prefix workers/api run test:do         # MatchRoomDO, CoordinatorDO, WS auth/CSWSH/recovery
+npm --prefix workers/api run test:stage-e    # Secret guard, concurrency, quota, Gemini REST, bcrypt gate
+npm --prefix workers/api run test:stage-f    # All 36 HTTP routes + 50-client WS stress test
+npm --prefix workers/api run test:stage-o    # Series dates, Ashes, match status, AI empty-response recovery, UI copy
+npm --prefix workers/api run test:stage-p    # 8-intent router, 10 scenarios, dedup, parallel tools, cache, metrics
+npm --prefix workers/api run verify:d1       # Local empty SQLite migration & FK check
+node --test frontend/tests/*.test.mjs        # Markdown XSS sanitization & theme store
+```
+
+### Verified Local Results (Current Working Tree — Stages O & P)
+| Suite | Result | Key Metrics / Notes |
 | --- | --- | --- |
-| `GET /api/health` | Public | Returns `{ "status": "ok" }` |
-| `POST /api/auth/signup` | Public | Always assigns `fan` role; returns `{ token, user }` |
-| `POST /api/auth/login` | Public | Returns `{ token, user }` |
-| `GET /api/matches` | Public | Lists matches including `demo` |
-| `GET /api/matches/:id/balls?since=100` | Public | Returns `{ balls: [] }` in ascending `seq` |
-| `WS /ws?matchId=demo&since=100` | Public | Native `ws` stream with buffer-replay-dedup |
-| `POST /api/matches/:id/predictions` | Bearer | `{ innings, over, bucket: "0-5" \| "6-10" \| "11+" }` |
-| `GET /api/matches/:id/leaderboard` | Public | Ranked prediction scores (10/3/0) |
-| `POST /api/matches/:id/chat` | Bearer | Rate-limited (5 / 10s / user), moderated (`422` if blocked) |
-| `POST /api/matches/:id/ask` | Public | Grounded Q&A returning `{ answer }` |
-| `POST /api/matches/:id/simulate` | Admin | Triggers delivery simulation (`403` for non-admin) |
+| `workers/api` `typecheck` | **PASS** | `0` errors |
+| `verify:d1` & `test:schema` | **PASS (`3/3`)** | 17 tables, 4 migrations, `0` FK violations, `0` duplicate ball seqs |
+| `test:do` | **PASS (`14/14`)** | Concurrency, replay, DO restart persistence, CSWSH `403`, JWT revocation `401` |
+| `test:stage-e` | **PASS (`6/6`)** | 5 concurrent writes → `1×201` + `4×409`, hard quota cap, `x-goog-api-key` header |
+| `test:stage-f` | **PASS (`2/2`)** | 36 routes + 50 concurrent WS clients (`p50: 39.5 ms`, `p95: 172 ms`, `0` gaps, `0` dupes) |
+| `test:stage-o` | **PASS (`4/4`)** | Year `2001` eliminated, `SLW vs AUSW` → `live`, bounded `3`-call AI fallback, UI copy |
+| `test:stage-p` | **PASS (`2/2`)** | All 10 AI scenarios, `87%` schema byte reduction (`5,490 B` → `718 B`), in-flight dedup, `live_match` uncached |
+| `frontend/tests/*.test.mjs` | **PASS (`10/10`)** | Zero `dangerouslySetInnerHTML`, safe links, `navy`/`light` persistence |
+| `frontend` production build | **PASS** | `dist/assets/index-BGqyvtbV.js` (`483.56 kB`, `gzip: 136.12 kB`), `BAD_URLS=0` |
+| `test:stage-d` *(known local quirk)* | **6/7** | Line 400 (`1 MB + 50 B` login payload) hits Miniflare/`undici` `fetch failed` on unconsumed body; **live Cloudflare production returns exact `413 {"error":"Request payload too large"}`** |
+
+### Verified Live Environments (Prior to Stage O + P Deploy)
+- **Staging (`*-staging.mohasinkhan9825.workers.dev`):** `61/61` live API/WS/AI/Provider checks + Playwright headless Chrome QA (`0` console/page/network errors, `48` CricketData matches synced, `7` Gemini commentaries generated).
+- **Production (`*-prod.mohasinkhan9825.workers.dev`):** Live with `JWT_SECRET`, `GEMINI_API_KEY`, `CRICKETDATA_API_KEY` secrets, `CRICKET_SYNC_ENABLED="false"`, `49` matches (`48` CricketData + `demo`), `31` series, `46` teams, `0` duplicates, Playwright QA (`0` errors), and live `413` verified. *(Still running pre-Stage-O/P build until approved deployment below.)*
 
 ---
 
-## Testing
+## Controlled Production Deployment Plan (Stages O + P)
 
-```bash
-npm --prefix backend run test:unit   # Scoring engine & legal-ball tests
-npm --prefix backend run test:api    # Auth, RBAC, predictions, chat rate limit & moderation, ask grounding
-npm --prefix backend run test:ws     # 50 simultaneous WebSocket clients, replay, ordering & latency
-npm run test                         # Full test suite
+> **Not yet executed.** Requires explicit owner approval before running.
+
+### 1. Pre-Deployment Checks
+- Confirm `npm --prefix workers/api run typecheck`, `test:stage-o`, `test:stage-p`, `test:stage-f`, and `frontend/tests/*.test.mjs` are green (verified above).
+- Confirm `workers/api/wrangler.toml` `[env.production]` keeps `CRICKET_SYNC_ENABLED = "false"`, `REQUIRE_PRODUCTION_SECRETS = "true"`, and `database_id` pointing to `krikbuzz-db-production`.
+- Snapshot production D1 before any future data refresh:
+  ```powershell
+  npx --prefix workers/api wrangler d1 export krikbuzz-db-production --config workers/api/wrangler.toml --remote --env production --output ./backups/d1-prod-pre-op.sql
+  ```
+
+### 2. Build & Deploy Order (Zero Secrets Changed, Zero Sync Executed)
+```powershell
+# 1. Deploy updated API Worker (Stages O + P)
+npx --prefix workers/api wrangler deploy --config workers/api/wrangler.toml --env production
+
+# 2. Rebuild frontend with exact production workers.dev URLs and verify no stale/local refs
+$env:VITE_API_BASE_URL="https://krikbuzz-live-api-prod.mohasinkhan9825.workers.dev"
+$env:VITE_WS_BASE_URL="wss://krikbuzz-live-api-prod.mohasinkhan9825.workers.dev"
+npm --prefix frontend run build
+Select-String -Path "frontend/dist/assets/*.js" -Pattern "staging\.mohasinkhan|localhost:4000|onrender\.com" # Expect 0 matches
+
+# 3. Deploy updated Web Worker (Static Assets)
+npx --prefix workers/api wrangler deploy --config workers/web/wrangler.toml --env production
 ```
 
+### 3. Post-Deployment Smoke & Regression Checks
+- `GET /api/health/ready` → `200`, `db: "connected"`, `aiConfigured: true`, `provider: { name: "cricketdata", configured: true }`.
+- `GET /api/ai/status` → `200`, `generationStatus: "ready"`.
+- `GET /api/matches?includeDemo=false` & `GET /api/matches/demo` → verify existing `48` CricketData matches + `demo` remain intact.
+- `WS wss://krikbuzz-live-api-prod.mohasinkhan9825.workers.dev/ws?matchId=demo&since=0` → `101`, invalid `Origin` → `403`.
+- Re-test Stage N AI prompts (`q1_live`, `q2_upcoming`, `q5_highest`, DLS rules, IPL centuries) confirming Stage O fallback & Stage P routing/caching work live.
+- Visually confirm provider match `/match/cricketdata-be888eef-e0b8-49c5-b0f5-807257e312b7` no longer mentions `"the simulator"`.
+- *(Optional separate approval)* Run **one** `POST /api/admin/provider/sync` (`{"scope":"full"}`) to refresh the existing `2027` series `end_date` (`2001-*`) and `SLW vs AUSW` status (`upcoming` → `live`) rows in production D1.
+
+### 4. Rollback Procedure
+```powershell
+npx --prefix workers/api wrangler deployments list --name krikbuzz-live-api-prod
+npx --prefix workers/api wrangler rollback <PREVIOUS_VERSION_ID> --config workers/api/wrangler.toml --env production
+npx --prefix workers/api wrangler rollback <PREVIOUS_WEB_VERSION_ID> --config workers/web/wrangler.toml --env production
+```
+If needed, restore D1 into a fresh recovery database from the exported `.sql` backup, or switch traffic back to the untouched Render stack.
+
 ---
 
-## Production Deployment Notes
+## Current Limitations & Future Improvements
 
-- **Frontend (`frontend/Dockerfile`)**: Can be deployed independently to Vercel, Netlify, or Cloudflare Pages. Set `VITE_API_BASE_URL` (e.g. `https://api.your-domain.com`) and `VITE_WS_BASE_URL` (`wss://api.your-domain.com`).
-- **Backend API (`backend/Dockerfile`)**: Deploy on a container host with native WebSocket support (Render, Railway, Fly.io, Cloud Run). Run `npx prisma migrate deploy` on release.
-- **Simulator Worker**: Deploy as a **separate always-on worker service** using the same backend image with command `node dist/simulator.js`. Never scale the simulator past 1 replica for the same `DEMO_MATCH_ID`, and never embed the timer inside the API server.
-- **Secrets**: Configure `DATABASE_URL`, `JWT_SECRET`, `GEMINI_API_KEY`, `REDIS_URL`, and `ADMIN_PASSWORD` solely in your host's secret manager.
+- **Google Search Grounding quota:** Currently `searchGroundingStatus: "quota_exhausted"` on the free-tier Gemini key; standard generation and D1 retrieval tools remain isolated and `ready`. Enabling Google Cloud billing restores live web-search-grounded citations.
+- **CricketData free-tier coverage:** Capped at `100` hits/day (`80` hard cap, Cron disabled by default); `players`, `standings`, and `bbbEnabled` ball-by-ball feeds are unavailable on the free plan.
+- **Historical datasets:** Global yearly totals (e.g. 2026 international runs), IPL all-time centuries, and full player careers are not stored locally. Recommended zero-cost future enhancement: import licensed open **Cricsheet** (`cricsheet.org`) JSON/CSV archives into D1.
+- **Already-synced D1 rows:** Existing `2027` series (`end_date: 2001-*`) and `SLW vs AUSW` (`status: upcoming`) rows will update only after Stage O is deployed and one approved CricketData sync runs.
+- **Workers Free tier:** Queues/DLQ use `ctx.waitUntil()` fallback (no persistent retry across isolate crash); R2 is disabled (`code: 10042`).
+- **Minor non-blocking polish items:**
+  - `parseIsoOrExplicitYearDate()` appends no explicit `Z` on non-ISO datetime strings without TZ (harmless on UTC Workers; minor shift in local IST dev).
+  - `CommentaryPage.tsx` empty-state wording and `FeedUnavailableState` local dev hint (`npm run dev:sim`) can be refined for provider matches.
+  - `buildToolSummaryFallback()` formats `searchMatches`, `getLiveScore`, and `getMatchDetails` (safe generic fallback for other tools).
+  - `per-isolate` `uptimeSeconds` resets across PoP isolates (normal on serverless Workers edge).
+  - Rotate the initial production admin email from `test@gmail.com` to a dedicated admin email after assessment.

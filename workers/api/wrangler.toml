@@ -1,0 +1,225 @@
+# Krikbuzz Live — Cloudflare Workers API Configuration (Stages A & B Scaffold)
+#
+# IMPORTANT:
+# - Do NOT invent Cloudflare resource IDs. Replace every <PLACEHOLDER_...> value
+#   with real IDs created in your Cloudflare account before remote deployment.
+# - Do NOT put real secrets in this file. Use `wrangler secret put <NAME> --env <env>`.
+# - Development, staging, and production environments are strictly separated.
+
+name = "krikbuzz-live-api"
+main = "src/index.ts"
+compatibility_date = "2026-03-01"
+compatibility_flags = ["nodejs_compat"]
+
+[observability]
+enabled = true
+
+# Default bindings (used by `wrangler dev` local Miniflare simulation)
+[[d1_databases]]
+binding = "DB"
+database_name = "krikbuzz-db-dev"
+database_id = "<PLACEHOLDER_DEV_D1_DATABASE_ID>"
+migrations_dir = "migrations"
+
+[[durable_objects.bindings]]
+name = "MATCH_ROOM"
+class_name = "MatchRoomDO"
+
+[[durable_objects.bindings]]
+name = "COORDINATOR"
+class_name = "CoordinatorDO"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["MatchRoomDO", "CoordinatorDO"]
+
+[vars]
+ENVIRONMENT = "development"
+REQUIRE_PRODUCTION_SECRETS = "false"
+CORS_ORIGIN = "http://localhost:5173"
+DEMO_MATCH_ID = "demo"
+JWT_EXPIRES_IN = "24h"
+GEMINI_MODEL = "gemini-3.5-flash-lite"
+GEMINI_ENABLED = "true"
+GEMINI_TIMEOUT_MS = "30000"
+GEMINI_MAX_OUTPUT_TOKENS = "2048"
+GEMINI_SEARCH_GROUNDING_ENABLED = "true"
+GEMINI_RPM_BUDGET = "12"
+GEMINI_BACKGROUND_RPM_RESERVE = "4"
+GEMINI_MAX_CONCURRENCY = "3"
+CRICKET_DATA_PROVIDER = "none"
+CRICKET_DATA_BASE_URL = "https://api.cricapi.com/v1"
+CRICKETDATA_DAILY_HARD_LIMIT = "80"
+CRICKET_SYNC_ENABLED = "false"
+ADMIN_NAME = "Match Admin"
+ADMIN_EMAIL = "admin@krikbuzz.live"
+ALLOW_LEGACY_BCRYPT_VERIFY = "false"
+
+# ============================================================
+# DEVELOPMENT (explicit env)
+# ============================================================
+[env.development]
+name = "krikbuzz-live-api-dev"
+
+[[env.development.d1_databases]]
+binding = "DB"
+database_name = "krikbuzz-db-dev"
+database_id = "<PLACEHOLDER_DEV_D1_DATABASE_ID>"
+migrations_dir = "migrations"
+
+[[env.development.durable_objects.bindings]]
+name = "MATCH_ROOM"
+class_name = "MatchRoomDO"
+
+[[env.development.durable_objects.bindings]]
+name = "COORDINATOR"
+class_name = "CoordinatorDO"
+
+[env.development.vars]
+ENVIRONMENT = "development"
+REQUIRE_PRODUCTION_SECRETS = "false"
+CORS_ORIGIN = "http://localhost:5173"
+DEMO_MATCH_ID = "demo"
+JWT_EXPIRES_IN = "24h"
+GEMINI_MODEL = "gemini-3.5-flash-lite"
+GEMINI_ENABLED = "true"
+GEMINI_TIMEOUT_MS = "30000"
+GEMINI_MAX_OUTPUT_TOKENS = "2048"
+GEMINI_SEARCH_GROUNDING_ENABLED = "true"
+GEMINI_RPM_BUDGET = "12"
+GEMINI_BACKGROUND_RPM_RESERVE = "4"
+GEMINI_MAX_CONCURRENCY = "3"
+CRICKET_DATA_PROVIDER = "none"
+CRICKET_DATA_BASE_URL = "https://api.cricapi.com/v1"
+CRICKETDATA_DAILY_HARD_LIMIT = "80"
+CRICKET_SYNC_ENABLED = "false"
+ADMIN_NAME = "Match Admin"
+ADMIN_EMAIL = "admin@krikbuzz.live"
+ALLOW_LEGACY_BCRYPT_VERIFY = "false"
+
+# ============================================================
+# STAGING
+# ============================================================
+[env.staging]
+name = "krikbuzz-live-api-staging"
+
+[[env.staging.d1_databases]]
+binding = "DB"
+database_name = "krikbuzz-db-staging"
+database_id = "6b57c99a-8e8d-4095-88b3-3f73baac48df"
+migrations_dir = "migrations"
+
+[[env.staging.durable_objects.bindings]]
+name = "MATCH_ROOM"
+class_name = "MatchRoomDO"
+
+[[env.staging.durable_objects.bindings]]
+name = "COORDINATOR"
+class_name = "CoordinatorDO"
+
+# Uncomment once R2 bucket is created in Cloudflare account (optional storage binding):
+# [[env.staging.r2_buckets]]
+# binding = "ASSETS_BUCKET"
+# bucket_name = "krikbuzz-assets-staging"
+
+# Uncomment once Queues are enabled (Workers Paid) — otherwise Stage D uses ctx.waitUntil() fallback:
+# [[env.staging.queues.producers]]
+# binding = "JOBS_QUEUE"
+# queue = "krikbuzz-jobs-staging"
+# [[env.staging.queues.consumers]]
+# queue = "krikbuzz-jobs-staging"
+# max_batch_size = 5
+# max_retries = 3
+# dead_letter_queue = "krikbuzz-jobs-staging-dlq"
+
+[env.staging.triggers]
+crons = ["0 * * * *"]
+
+[env.staging.vars]
+ENVIRONMENT = "staging"
+REQUIRE_PRODUCTION_SECRETS = "true"
+CORS_ORIGIN = "https://krikbuzz-live-web-staging.mohasinkhan9825.workers.dev"
+DEMO_MATCH_ID = "demo"
+JWT_EXPIRES_IN = "24h"
+GEMINI_MODEL = "gemini-3.5-flash-lite"
+GEMINI_ENABLED = "true"
+GEMINI_TIMEOUT_MS = "30000"
+GEMINI_MAX_OUTPUT_TOKENS = "2048"
+GEMINI_SEARCH_GROUNDING_ENABLED = "true"
+GEMINI_RPM_BUDGET = "12"
+GEMINI_BACKGROUND_RPM_RESERVE = "4"
+GEMINI_MAX_CONCURRENCY = "3"
+CRICKET_DATA_PROVIDER = "cricketdata"
+CRICKET_DATA_BASE_URL = "https://api.cricapi.com/v1"
+CRICKETDATA_DAILY_HARD_LIMIT = "40"
+CRICKET_SYNC_ENABLED = "false"
+ADMIN_NAME = "Match Admin"
+ADMIN_EMAIL = "admin@krikbuzz.live"
+ALLOW_LEGACY_BCRYPT_VERIFY = "false"
+
+# ============================================================
+# PRODUCTION
+# ============================================================
+[env.production]
+name = "krikbuzz-live-api-prod"
+
+[[env.production.d1_databases]]
+binding = "DB"
+database_name = "krikbuzz-db-production"
+database_id = "aed461ad-524e-4880-abbe-b359d9939392"
+migrations_dir = "migrations"
+
+[[env.production.durable_objects.bindings]]
+name = "MATCH_ROOM"
+class_name = "MatchRoomDO"
+
+[[env.production.durable_objects.bindings]]
+name = "COORDINATOR"
+class_name = "CoordinatorDO"
+
+# Uncomment once R2 bucket is created in Cloudflare account (optional storage binding):
+# [[env.production.r2_buckets]]
+# binding = "ASSETS_BUCKET"
+# bucket_name = "krikbuzz-assets-production"
+
+# Uncomment once Queues are enabled (Workers Paid) — otherwise Stage D uses ctx.waitUntil() fallback:
+# [[env.production.queues.producers]]
+# binding = "JOBS_QUEUE"
+# queue = "krikbuzz-jobs-production"
+# [[env.production.queues.consumers]]
+# queue = "krikbuzz-jobs-production"
+# max_batch_size = 5
+# max_retries = 3
+# dead_letter_queue = "krikbuzz-jobs-production-dlq"
+
+[env.production.triggers]
+crons = ["0 * * * *"]
+
+[env.production.vars]
+ENVIRONMENT = "production"
+REQUIRE_PRODUCTION_SECRETS = "true"
+CORS_ORIGIN = "https://krikbuzz-live-web-prod.mohasinkhan9825.workers.dev"
+DEMO_MATCH_ID = "demo"
+JWT_EXPIRES_IN = "24h"
+GEMINI_MODEL = "gemini-3.5-flash-lite"
+GEMINI_ENABLED = "true"
+GEMINI_TIMEOUT_MS = "30000"
+GEMINI_MAX_OUTPUT_TOKENS = "2048"
+GEMINI_SEARCH_GROUNDING_ENABLED = "true"
+GEMINI_RPM_BUDGET = "12"
+GEMINI_BACKGROUND_RPM_RESERVE = "4"
+GEMINI_MAX_CONCURRENCY = "3"
+CRICKET_DATA_PROVIDER = "cricketdata"
+CRICKET_DATA_BASE_URL = "https://api.cricapi.com/v1"
+CRICKETDATA_DAILY_HARD_LIMIT = "80"
+CRICKET_SYNC_ENABLED = "false"
+ADMIN_NAME = "Match Admin"
+ADMIN_EMAIL = "admin@krikbuzz.live"
+ALLOW_LEGACY_BCRYPT_VERIFY = "false"
+
+# Secrets set via `wrangler secret put <NAME> --env <staging|production>` (NEVER commit):
+#   JWT_SECRET
+#   ADMIN_PASSWORD
+#   GEMINI_API_KEY
+#   CRICKETDATA_API_KEY
+#   TURNSTILE_SECRET_KEY (optional)

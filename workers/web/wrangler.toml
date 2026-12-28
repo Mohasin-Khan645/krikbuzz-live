@@ -1,0 +1,34 @@
+# Krikbuzz Live — Cloudflare Workers Static Assets Configuration (Frontend SPA)
+#
+# Serves the existing Vite production bundle (`frontend/dist`) directly from
+# Cloudflare Workers Static Assets with SPA fallback routing — ZERO redesign
+# and ZERO edits to `frontend/` source files required.
+#
+# Build frontend with target API/WS URLs BEFORE deploying:
+#   VITE_API_BASE_URL=https://<STAGING_API_HOST> VITE_WS_BASE_URL=wss://<STAGING_API_HOST> npm --prefix frontend run build
+#   npx --prefix workers/api wrangler deploy --config workers/web/wrangler.toml --env staging
+#
+# IMPORTANT: Do NOT invent custom domains. Replace <PLACEHOLDER_...> before deploying.
+
+name = "krikbuzz-live-web"
+compatibility_date = "2026-03-01"
+
+[assets]
+directory = "../../frontend/dist"
+not_found_handling = "single-page-application"
+
+[env.staging]
+name = "krikbuzz-live-web-staging"
+
+[env.staging.assets]
+directory = "../../frontend/dist"
+not_found_handling = "single-page-application"
+
+[env.production]
+name = "krikbuzz-live-web-prod"
+
+[env.production.assets]
+directory = "../../frontend/dist"
+not_found_handling = "single-page-application"
+# Custom domain route (uncomment after DNS zone is attached in Cloudflare dashboard):
+# routes = [{ pattern = "<PLACEHOLDER_PROD_DOMAIN>", custom_domain = true }]

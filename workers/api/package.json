@@ -1,0 +1,33 @@
+{
+  "name": "krikbuzz-live-worker-api",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev --env development",
+    "typecheck": "tsc --noEmit",
+    "test:schema": "node --test tests/schema-parity.test.mjs",
+    "test:do": "node --test tests/durable-objects.test.mjs",
+    "test:stage-d": "node --test tests/stage-d.test.mjs",
+    "test:stage-e": "node --test tests/stage-e.test.mjs",
+    "test:stage-f": "node --test tests/stage-f-e2e.test.mjs",
+    "test:stage-o": "node --test tests/stage-o.test.mjs",
+    "test:stage-p": "node --test tests/stage-p.test.mjs",
+    "verify:d1": "node scripts/verify-d1-integrity.mjs",
+    "db:migrate:local": "wrangler d1 migrations apply krikbuzz-db-dev --local --env development",
+    "db:migrate:list": "wrangler d1 migrations list krikbuzz-db-dev --local --env development"
+  },
+  "dependencies": {
+    "drizzle-orm": "^0.41.0",
+    "hono": "^4.7.5",
+    "jose": "^6.0.10",
+    "krikbuzz-live": "file:../..",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20250321.0",
+    "drizzle-kit": "^0.30.6",
+    "typescript": "^5.8.2",
+    "wrangler": "^4.6.0"
+  }
+}
